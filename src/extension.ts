@@ -685,6 +685,8 @@ function renderIntoPanel(context: vscode.ExtensionContext) {
   // missing: it sends the reader to optimise the wrong function.
   const doneAssign = span('host: setWebviewHtml');
   webview.html = pageHtml;
+  const shown: HostToWebview = { type: 'shown' };
+  webview.postMessage(shown);
   doneAssign();
   const assignDone = performance.now();
 

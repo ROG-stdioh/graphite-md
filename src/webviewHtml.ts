@@ -110,37 +110,72 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
   //
   // Nothing in the page can size the frame it lives in, and the host has nothing
   // to wait for — the panel is already visible when it is created — so the page
-  // waits instead. `.booting` hides the shell, and comes off the moment the
-  // viewport is anything but that default. That resize is the panel's arrival,
-  // and it is the ordinary case. A panel that really is 300x150 sends no resize
-  // at all, so `load` is the second way out: a page that has finished loading
-  // and still has no size is as sized as it is going to get.
+  // waits instead. It hides itself at exactly that size, and shows itself at any
+  // other.
   //
-  // The normal case never hides anything. This runs while the head is being
-  // parsed — before the body exists, so before anything has been painted — and a
-  // page born at its real size, which is what the test editor always produces,
-  // takes the class off in the same task it put it on.
+  // It happens again each time a hidden preview is shown (#72): VS Code 1.134
+  // hands the frame back at 300x150 and sizes it about a tenth of a second
+  // later. So the page also stays laid out at the last real size it had. Nothing
+  // re-wraps, and the reader's place is where they left it.
+  //
+  // The hiding is a media query in preview.css and not a class this script puts
+  // on. A page that was hidden is painted at its new size before any script in
+  // it hears of a resize — filmed, with the first version of this fix in: the
+  // miniature, then the page hiding itself. The stylesheet has no such gap. What
+  // is left for the script is what CSS cannot know. It records each real size,
+  // ahead of being needed. And it lets go, with `.sized`, of a panel that really
+  // is 300x150: once it has loaded, or after a second or so when the page has
+  // been a real size before. That wait is counted in drawn frames, because a
+  // hidden page draws none and must not use it up.
+  //
+  // The same script keeps this page from standing in the way of the next one.
+  // VS Code swaps a new page in when it loads, or 200 ms after writing it,
+  // whichever is first, and every page shares the one timer. A page shown by the
+  // timer still has its load event to come. If that arrives once the next page
+  // has been written, it cancels the next page's timer, and the next page, fully
+  // loaded, is never shown: the preview stays on the previous file, or on the
+  // text from before the last edit. Measured at up to 5 switches in 15, leaving
+  // a document with large pictures in it. A page that is on screen has no more
+  // use for that event, so it stops there. Being on screen is what `shown` says,
+  // and this listener comes ahead of VS Code's because this script runs while
+  // the page is still being written.
   //
   // Inline rather than a file in media/, and it has to stay that way: a script
-  // with a `src` is fetched, and a fetched script arrives after the first paint
-  // it exists to prevent.
+  // with a `src` is fetched, and a fetched script could miss a size.
   const bootGuard = `(function () {
   var root = document.documentElement;
-  // Chromium's layout, in CSS pixels, for a replaced element never given a size.
-  var UNSIZED_W = 300, UNSIZED_H = 150;
-  function sized() { return window.innerWidth !== UNSIZED_W || window.innerHeight !== UNSIZED_H; }
-  function show() {
-    root.classList.remove('booting');
-    window.removeEventListener('resize', onResize);
-    window.removeEventListener('load', show);
+  var seen = false, shown = false, left = 0;
+  function letGo() { root.classList.add('sized'); }
+  function tick() {
+    if (left === 0) return;
+    left -= 1;
+    if (left === 0) letGo();
+    else requestAnimationFrame(tick);
   }
-  function onResize() { if (sized()) show(); }
-  root.classList.add('booting');
-  if (sized()) show();
-  else {
-    window.addEventListener('resize', onResize);
-    window.addEventListener('load', show);
+  function measure() {
+    root.classList.remove('sized');
+    // Chromium's layout, in CSS pixels, for a replaced element never given a
+    // size. The media query in preview.css names the same two numbers.
+    if (window.innerWidth === 300 && window.innerHeight === 150) {
+      if (!seen) return;
+      if (left === 0) requestAnimationFrame(tick);
+      left = 90;
+      return;
+    }
+    seen = true;
+    left = 0;
+    root.style.setProperty('--held-width', window.innerWidth + 'px');
+    root.style.setProperty('--held-height', window.innerHeight + 'px');
   }
+  window.addEventListener('message', function (event) {
+    if (event.data && event.data.type === 'shown') shown = true;
+  });
+  window.addEventListener('load', function (event) {
+    if (!seen) letGo();
+    if (shown) event.stopImmediatePropagation();
+  });
+  window.addEventListener('resize', measure);
+  measure();
 })();`;
 
   // mermaid is emitted only when the document has a diagram to draw.

@@ -1390,6 +1390,7 @@ check('the webview guard admits the payload-less toggleOutline the host sends',
   isHostToWebview({ type: 'toggleOutline' }));
 check('...and the contentWidth the host sends',
   isHostToWebview({ type: 'contentWidth', value: 60 }));
+check('...and the word that a page is on screen', isHostToWebview({ type: 'shown' }));
 // Both halves of an exact-match guard, again: a near miss must not be routed,
 // and a payload of the wrong type is no better than no payload.
 check('the webview guard rejects a near-miss tag',

@@ -1031,8 +1031,8 @@ function onScroll(): void {
 contentPane.addEventListener('scroll', onScroll);
 
 // ================= messages from the host =================
-// Two of them today: the reading width, pushed live when settings.json is edited
-// directly under an open preview (there is no in-panel UI for it), and the
+// The reading width and the fold's speed, pushed live when settings.json is edited
+// directly under an open preview (there is no in-panel UI for them), and the
 // palette command's request to fold the outline.
 window.addEventListener('message', (event: MessageEvent<unknown>) => {
   const message = event.data;
@@ -1041,6 +1041,10 @@ window.addEventListener('message', (event: MessageEvent<unknown>) => {
   // one: switch-exhaustiveness-check fails the build when a variant is added to
   // HostToWebview and not handled here.
   switch (message.type) {
+    // Heard by the guard in webviewHtml.ts, which is listening before this
+    // script has loaded. There is nothing left to do about it here.
+    case 'shown':
+      return;
     case 'contentWidth':
       document.body.style.setProperty('--content-width', `${message.value}%`);
       return;

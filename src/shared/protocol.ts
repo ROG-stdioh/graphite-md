@@ -42,8 +42,13 @@ export interface PreviewData {
  * pass the request on and let the page flip what it holds. A `collapsed:
  * boolean` from the host would be a second copy of that state, and a second
  * copy is a thing that can disagree.
+ *
+ * `shown` follows every page the host sets, and what it means is in when it
+ * arrives: VS Code keeps a message back until the page it is for has replaced
+ * the one before it. The guard in src/webviewHtml.ts is what listens for it.
  */
 export type HostToWebview =
+  | { type: 'shown' }
   | { type: 'contentWidth'; value: number }
   | { type: 'animation'; value: boolean }
   | { type: 'toggleOutline' };
@@ -103,6 +108,7 @@ const webviewToHostCheckers: Record<WebviewToHost['type'], (v: Record<string, un
 };
 
 const hostToWebviewCheckers: Record<HostToWebview['type'], (v: Record<string, unknown>) => boolean> = {
+  shown: () => true,
   contentWidth: (v) => typeof v.value === 'number',
   // A boolean and not a truthy value: the page writes it straight into an
   // attribute that the stylesheet switches on by name, so `"false"` arriving as
