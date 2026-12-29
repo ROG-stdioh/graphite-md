@@ -49,6 +49,9 @@ let lastPage = 0;
 /** Watches the folder the document is in — see `watchSource`. */
 let sourceWatcher: vscode.FileSystemWatcher | undefined;
 
+/** The heading a clicked link is on its way to, until its document is on the page. */
+let linkedHeading: { uri: string; fragment: string } | undefined;
+
 /**
  * What has already been said about the document on screen.
  *
@@ -627,6 +630,22 @@ function taskOffset(doc: vscode.TextDocument, line: number, source: string): num
 }
 
 /**
+ * Where a linked file opens: in a column the preview is not in.
+ *
+ * Left to itself `vscode.open` takes the active column, and a click in the
+ * preview has just made that the preview's own. So the file opened on top of the
+ * page it was clicked on (#77). The column holding the source comes first,
+ * because that is where the reader's files already are.
+ */
+function columnForLink(source: vscode.Uri): vscode.ViewColumn {
+  const others = vscode.window.tabGroups.all.filter((group) => group.viewColumn !== currentPanel?.viewColumn);
+  const holdsSource = others.find((group) =>
+    group.tabs.some((tab) => tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === source.toString())
+  );
+  return (holdsSource ?? others[0])?.viewColumn ?? vscode.ViewColumn.Beside;
+}
+
+/**
  * A link was clicked in the preview. Absolute URLs belong to the OS; anything
  * else is a path relative to the document on screen and opens in the editor —
  * the same split VS Code's own Markdown preview makes.
@@ -636,16 +655,16 @@ function taskOffset(doc: vscode.TextDocument, line: number, source: string): num
  * TLD that opens a stranger's website rather than the file next to the doc.
  */
 async function openLink(href: string, doc: vscode.TextDocument): Promise<void> {
-  // A fragment is handled inside the webview; strip any that rides along on a
-  // file link so it doesn't end up as part of the filename.
-  const [rawPath] = href.split('#');
+  // A fragment is not part of the filename. In a link to another document it is
+  // the heading to open that document at.
+  const [rawPath, fragment] = href.split('#');
 
   if (/^[a-z][a-z0-9+.-]*:/i.test(href)) {
     const uri = vscode.Uri.parse(href);
     // file: links are the user's own workspace — open them in the editor
     // rather than bouncing them out to the OS.
     if (uri.scheme === 'file') {
-      await vscode.commands.executeCommand('vscode.open', uri).then(undefined, () =>
+      await vscode.commands.executeCommand('vscode.open', uri, columnForLink(doc.uri)).then(undefined, () =>
         vscode.window.showWarningMessage(`graphite.md: cannot open ${href}`)
       );
     } else {
@@ -676,7 +695,15 @@ async function openLink(href: string, doc: vscode.TextDocument): Promise<void> {
       await vscode.commands.executeCommand('revealInExplorer', target);
       return;
     }
-    await vscode.commands.executeCommand('vscode.open', target);
+    linkedHeading = fragment ? { uri: target.toString(), fragment } : undefined;
+    await vscode.commands.executeCommand('vscode.open', target, columnForLink(doc.uri));
+    // Still waiting, with its document on the page: that is a link from the
+    // document to itself, and opening it gave the preview nothing to render.
+    if (linkedHeading && linkedHeading.uri === rendered?.uri) {
+      const message: HostToWebview = { type: 'goTo', fragment: linkedHeading.fragment };
+      currentPanel?.webview.postMessage(message);
+      linkedHeading = undefined;
+    }
   } catch {
     vscode.window.showWarningMessage(
       `graphite.md: no file at "${relative}" — links resolve relative to ${path.basename(doc.uri.fsPath)}.`
@@ -776,6 +803,11 @@ function renderIntoPanel(context: vscode.ExtensionContext) {
   announcedDoc = docKey;
   const { html, headings, tables, diagrams } = result;
 
+  // Taken once. The reader arrives there now, and the next render of this
+  // document is an edit to it.
+  const fragment = linkedHeading?.uri === docKey ? linkedHeading.fragment : undefined;
+  if (fragment !== undefined) linkedHeading = undefined;
+
   currentPanel.title = path.basename(currentDoc.fileName);
   const doneHtml = span('host: buildWebviewHtml');
   const pageHtml = buildWebviewHtml({
@@ -793,6 +825,7 @@ function renderIntoPanel(context: vscode.ExtensionContext) {
     animation: getAnimation(),
     page: rendered.page,
     document: docKey,
+    fragment,
     bodyHtml: html,
     headings,
     tables,

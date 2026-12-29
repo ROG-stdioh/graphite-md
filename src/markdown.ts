@@ -708,15 +708,55 @@ function applyTaskLists(tokens: Token[]): void {
   }
 }
 
+/** The words in a run of inline tokens, without the markup around them. */
+function plainText(tokens: readonly Token[]): string {
+  return tokens
+    .map((t) => {
+      switch (t.type) {
+        case 'text':
+        case 'text_special':
+        case 'code_inline':
+        case 'math_inline':
+        case 'math_inline_double':
+          return t.content;
+        case 'softbreak':
+        case 'hardbreak':
+          return '\n';
+        case 'footnote_ref':
+          return String((t.meta as { id: number }).id + 1);
+        default:
+          return '';
+      }
+    })
+    .join('');
+}
+
+// What a heading's anchor is made from, read off as soon as its line has been
+// parsed. GitHub makes the anchor from the text as it was written, and the rules
+// after this one rewrite it for looks: once the typographer has drawn `--` as a
+// dash, the two hyphens GitHub's anchor has are gone.
+md.core.ruler.after('inline', 'heading_text', (state) => {
+  state.tokens.forEach((token, i) => {
+    if (token.type !== 'heading_open') return;
+    token.meta = { text: plainText(state.tokens[i + 1]?.children ?? []) };
+  });
+});
+
 /**
  * A heading's anchor: its text, lower-cased, as a URL fragment.
  *
  * The rule is GitHub's, because that is the anchor every author writes and the
- * one a link copied out of GitHub's own rendering carries. Letters, numbers and
- * combining marks of any script survive; punctuation and the whitespace that
- * separates words do not; `-` and `_` are kept, since they are part of a name
- * that reads as one — `#foo_bar` is what GitHub produces for `## foo_bar`, and
- * dropping the underscore silently renames the heading.
+ * one a link copied out of GitHub's own rendering carries. Letters, digits and
+ * combining marks of any script survive, and so do `-` and `_`, since they are
+ * part of a name that reads as one — `#foo_bar` is what GitHub produces for
+ * `## foo_bar`, and dropping the underscore silently renames the heading.
+ * Everything else is dropped, and then every space left becomes a hyphen of its
+ * own. That last part shows wherever something was dropped from between two
+ * spaces, or from the start: `## Q & A` is `#q--a`, and a heading that opens
+ * with an emoji has an anchor that opens with a hyphen (#77).
+ *
+ * The text is the heading's words and not its Markdown. The source of
+ * `## [Setup](https://example.com)` has a URL in it, and so did the anchor.
  *
  * The previous rule kept `[a-z0-9]` alone, which is the same thing only for
  * ASCII. It deleted `é` from `Café` and every character of `日本語`, so a
@@ -734,12 +774,11 @@ function applyTaskLists(tokens: Token[]): void {
  * `claimId` prevents.
  */
 function slugify(text: string, seen: Map<string, number>): string {
-  let base = text
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\p{M}\s_-]/gu, '')
-    .trim()
-    .replace(/\s+/g, '-');
-  if (!base) base = 'section';
+  const base =
+    text
+      .toLowerCase()
+      .replace(/[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc} -]/gu, '')
+      .replace(/ /g, '-') || 'section';
   const count = seen.get(base) ?? 0;
   seen.set(base, count + 1);
   return count === 0 ? base : `${base}-${count}`;
@@ -823,6 +862,9 @@ export function renderMarkdown(rawSource: string, env: RenderEnv = {}): RenderRe
   // label an entry by the section it sits in, and the intro is not a section —
   // its entries are labelled with the document's title instead.
   let docTitleText = '';
+  // And its anchor. GitHub gives the title one like any other heading, so a
+  // table of contents that starts with it has something to link to.
+  let docTitleAnchor = '';
   const introTokens: Token[] = [];
   const footerTokens: Token[] = [];
   const roots: Section[] = [];
@@ -862,16 +904,18 @@ export function renderMarkdown(rawSource: string, env: RenderEnv = {}): RenderRe
       const titleHtml = md.renderer.renderInline(inline.children || [], md.options, {});
       i += 2; // skip inline + heading_close
 
+      // The anchor is claimed first so the author-facing name wins any contest
+      // with the section's own plumbing.
+      const anchor = claimId(slugify((t.meta as { text: string }).text, slugs));
+
       if (level === 1 && !sawH1) {
         sawH1 = true;
         docTitleHtml = titleHtml;
         docTitleText = titleText;
+        docTitleAnchor = anchor;
         continue;
       }
 
-      // The anchor is claimed first so the author-facing name wins any contest
-      // with the section's own plumbing.
-      const anchor = claimId(slugify(titleText, slugs));
       const bodyId = claimId(`body-${anchor}`);
       const section: Section = {
         level,
@@ -1005,7 +1049,7 @@ export function renderMarkdown(rawSource: string, env: RenderEnv = {}): RenderRe
   const headings: TocNode[] = rendered.map((r) => r.toc);
 
   const titleBlock = docTitleHtml
-    ? `<h1 class="doc-title">${docTitleHtml}</h1>`
+    ? `<h1 class="doc-title" id="${docTitleAnchor}">${docTitleHtml}</h1>`
     : '';
 
   // first paragraph right after the H1 reads as a subtitle, matching the

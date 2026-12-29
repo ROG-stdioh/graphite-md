@@ -289,7 +289,7 @@ async function main(): Promise<void> {
   // separate it from a `[a-z0-9]` strip: a heading in a non-Latin script, a
   // heading that is nothing but punctuation, and two headings with the same
   // text. Each one is a link that either resolves or does not.
-  check('a heading in a non-Latin script keeps its anchor', /id="café-日本語-ünïcödé-naïve"/.test(html));
+  check('a heading in a non-Latin script keeps its anchor', /id="café--日本語--ünïcödé-naïve"/.test(html));
   check('a heading of nothing but punctuation falls back to `section`', /id="section"/.test(html));
   check(
     'repeated headings get numbered suffixes',
@@ -416,7 +416,7 @@ async function main(): Promise<void> {
   );
 
   // ---- structure ------------------------------------------------------------
-  check('first H1 extracted as doc title', /<h1 class="doc-title">/.test(html));
+  check('first H1 extracted as doc title', /<h1 class="doc-title" id="graphitemd--kitchen-sink">/.test(html));
   // The one-line summary under the title. The rule is "the first paragraph
   // after the H1", so the sample has to keep an ordinary paragraph second or
   // this could pass for the wrong reason.
@@ -599,7 +599,7 @@ async function main(): Promise<void> {
       const close = (page.html.match(new RegExp(`</${tag}>`, 'g')) ?? []).length;
       return open !== close;
     });
-    check(`${file}: renders with a title`, /<h1 class="doc-title">/.test(page.html));
+    check(`${file}: renders with a title`, /<h1 class="doc-title" /.test(page.html));
     check(`${file}: no anchor is left dangling`, dangling.length === 0);
     check(`${file}: every outline, table and diagram target is on the page`, missingTargets.length === 0);
     check(`${file}: every tag balances`, unbalanced.length === 0);

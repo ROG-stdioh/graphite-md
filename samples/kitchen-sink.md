@@ -546,7 +546,8 @@ Every heading becomes a section in the outline and an anchor on the page. The id
 is the heading's own text, lower-cased, with punctuation dropped and spaces
 turned into hyphens. Letters and numbers of any script survive, so a heading
 written in a non-Latin script still has an anchor a hand-written link can name —
-[this one](#café-日本語-ünïcödé-naïve), for instance:
+[this one](#café--日本語--ünïcödé-naïve), for instance. It has doubled hyphens
+because the cup and the dash are dropped and the spaces around them are not:
 
 ### Café ☕ 日本語 — Ünïcödé Naïve
 

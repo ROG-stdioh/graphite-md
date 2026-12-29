@@ -429,6 +429,13 @@ function clickTask(index: number): string {
   return `(() => { document.querySelectorAll('#contentInner .task-checkbox')[${index}].click(); })()`;
 }
 
+/** An expression that clicks the link with this text. */
+function clickLink(text: string): string {
+  return `(() => {
+    [...document.querySelectorAll('#contentInner a')].find((a) => a.textContent === ${JSON.stringify(text)}).click();
+  })()`;
+}
+
 /**
  * A document that is on the preview's page and in no tab.
  *
@@ -817,6 +824,66 @@ suite('the preview, driven through its own page', () => {
 
     await evaluate(pageInFrame('copy', false, { w: 800, h: 600 }, { outlineCollapsed: true }));
     assert.strictEqual(await evaluate<number>(paneWidth), 0, 'the page was laid out with the outline open');
+  });
+
+  // A click in the preview makes the preview's column the active one, and a file
+  // opened without being told where goes to the active column. So the file came
+  // up over the page it was clicked on, and the preview was gone (#77).
+  test('opens a linked file beside the preview, at the heading the link names', async () => {
+    const target = await openFixture(`# Elsewhere\n\n## First\n\n${'Filler.\n\n'.repeat(80)}## 🚀 Setup & use\n\nHere.\n\n${'More.\n\n'.repeat(80)}`);
+    const doc = await openFixture(`# Links\n\n[there](${markerOf(target)}.md#-setup--use)\n`);
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await previewBeside(doc);
+    await vscode.commands.executeCommand('workbench.action.focusSecondEditorGroup');
+
+    await evaluate(clickLink('there'));
+    await waitForHost('the file to open', () => vscode.window.activeTextEditor?.document === target);
+    await shows(target);
+
+    assert.strictEqual(vscode.window.activeTextEditor?.viewColumn, vscode.ViewColumn.One, 'the file did not open where its source is');
+    assert.strictEqual(vscode.window.tabGroups.all.length, 2, 'a column was opened for it');
+    await waitFor(
+      'the page to open at the heading',
+      `(() => {
+        const top = document.getElementById('-setup--use').getBoundingClientRect().top;
+        return Math.abs(top - document.getElementById('contentPane').getBoundingClientRect().top - 24) < 2;
+      })()`
+    );
+  });
+
+  test('opens a linked file in a column of its own when the preview has the only one', async () => {
+    const target = await openFixture(DOCUMENT);
+    const doc = await openFixture(`# Links\n\n[there](${markerOf(target)}.md)\n`);
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await preview(doc);
+    assert.strictEqual(vscode.window.tabGroups.all.length, 1, 'the preview did not open over its source');
+
+    await evaluate(clickLink('there'));
+    await waitForHost('the file to open', () => vscode.window.activeTextEditor?.document.uri.toString() === target.uri.toString());
+    await shows(target);
+    assert.strictEqual(vscode.window.tabGroups.all.length, 2, 'the file opened over the preview');
+  });
+
+  // The page a link like this leads to is the one it is on, so there is no
+  // render to open at the heading.
+  test('follows a link that names its own file', async () => {
+    const doc = await openFixture('placeholder');
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(
+      doc.uri,
+      new vscode.Position(0, 0),
+      `# Links\n\n[there](${markerOf(doc)}.md#far)\n\n${'Filler.\n\n'.repeat(80)}## Far\n\n${'More.\n\n'.repeat(80)}`
+    );
+    await vscode.workspace.applyEdit(edit);
+    await previewBeside(doc);
+    await evaluate(MARK_PAGE);
+
+    await evaluate(clickLink('there'));
+    await waitFor(
+      'the page to move to the heading',
+      `document.getElementById('far').getBoundingClientRect().top - document.getElementById('contentPane').getBoundingClientRect().top < 26`
+    );
+    assert.ok(await evaluate<boolean>(PAGE_IS_MARKED), 'the page was rebuilt to scroll it');
   });
 
   // The corner is shared, and the two things in it are drawn by different parts

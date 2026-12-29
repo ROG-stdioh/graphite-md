@@ -169,6 +169,11 @@ Then<PreviewWorld>('the headings are anchored at:', function (dataTable: DataTab
   );
 });
 
+Then<PreviewWorld>('the title is anchored at {string}', function (anchor: string) {
+  const [title] = byClass(parseHtml(this.html), 'doc-title');
+  assert.strictEqual(title === undefined ? undefined : attrOf(title, 'id'), anchor);
+});
+
 // Two elements under one id renders perfectly well and is therefore invisible:
 // the browser keeps both, getElementById returns whichever came first, and the
 // second one simply cannot be reached — so every outline target and anchor

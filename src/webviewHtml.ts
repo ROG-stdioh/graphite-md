@@ -28,6 +28,7 @@ export interface WebviewHtmlOptions {
   /** The page's number and the document's URI, as text — see PreviewData. */
   page: number;
   document: string;
+  fragment?: string | undefined;
   bodyHtml: string;
   headings: TocNode[];
   tables: TocNode[];
@@ -94,6 +95,7 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
   const initialData: PreviewData = {
     page: options.page,
     document: options.document,
+    fragment: options.fragment,
     headings: options.headings,
     tables: options.tables,
     diagrams: options.diagrams,

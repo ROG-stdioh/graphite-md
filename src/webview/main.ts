@@ -403,7 +403,9 @@ for (const type of ['wheel', 'keydown', 'mousedown']) {
 let settled = false;
 
 function restoreScroll(): void {
-  if (persistedScrollTop !== null && !readerMoved) contentPane.scrollTop = persistedScrollTop;
+  if (readerMoved) return;
+  if (opensAt) contentPane.scrollTop = scrollTopFor(opensAt);
+  else if (persistedScrollTop !== null) contentPane.scrollTop = persistedScrollTop;
 }
 
 function persistState(): void {
@@ -572,7 +574,8 @@ if (openView !== 'content') applyView(openView);
 // rather than an exception thrown at the document.
 document.addEventListener('click', (e) => {
   const head = closestOf(e.target, '.section-head');
-  if (!head) return;
+  // A link in a heading is a link. Following it is not a request to fold.
+  if (!head || closestOf(e.target, 'a[href]')) return;
   const target = head.dataset.target;
   if (target === undefined) return;
   const body = document.getElementById(target);
@@ -606,11 +609,9 @@ function applyCollapsed(body: Element, collapsed: boolean): void {
 /**
  * Folds or unfolds one section, and remembers it.
  *
- * Every site that changes a section's collapse state goes through here — the
- * heading click, the walk up from a clicked anchor, the outline's own
- * navigation, and a footnote backref. All four have to agree about the
- * remembered set as well as the class now, which is what makes one function
- * cheaper than four copies that drift apart.
+ * Both sites that change a section's collapse state go through here: the
+ * heading click, and `uncover` on the way to something in the page. They have
+ * to agree about the remembered set as well as the class.
  */
 function setCollapsed(body: Element, collapsed: boolean): void {
   applyCollapsed(body, collapsed);
@@ -664,17 +665,31 @@ document.addEventListener('toggle', (e) => {
   }
 }, true);
 
-function expandAncestors(headEl: HTMLElement): void {
-  let node = headEl.closest('.section-body');
-  while (node) {
-    setCollapsed(node, false);
-    node = node.parentElement?.closest('.section-body') ?? null;
+/**
+ * Opens whatever an element is folded away in: the section it is the heading
+ * of, every section around it, and any `<details>`.
+ *
+ * A heading sits beside its section's body and not inside it, so the walk
+ * starts from the body. Started from the heading it would open the sections
+ * around the one being pointed at and leave that one shut.
+ */
+function uncover(target: HTMLElement): void {
+  const own = target.closest<HTMLElement>('.section-head')?.dataset.target;
+  let el: Element | null = (own === undefined ? null : document.getElementById(own)) ?? target;
+  for (; el; el = el.parentElement) {
+    if (el.matches('.section-body.collapsed')) setCollapsed(el, false);
+    else if (el.matches('details')) el.open = true;
   }
 }
 
 // ================= soft (eased) scroll-to, with a lock so scroll-spy
 //                    can't fight the click mid-animation =================
 let navLock = false;
+
+/** Where the reading pane has to be scrolled to for an element to sit just under its top edge. */
+function scrollTopFor(el: Element): number {
+  return contentPane.scrollTop + el.getBoundingClientRect().top - contentPane.getBoundingClientRect().top - 24;
+}
 
 function easeInOutCubic(t: number): number {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
@@ -718,10 +733,11 @@ function pulseDot(id: string): void {
 }
 
 function navigateTo(id: string): void {
-  const body = document.getElementById(id);
-  const head = document.querySelector<HTMLElement>(`[data-target="${id}"].section-head`);
-  if (body) setCollapsed(body, false);
-  if (head) expandAncestors(head);
+  // A section is reached by its heading. A table or a diagram has none, and is
+  // the element itself.
+  const target =
+    document.querySelector<HTMLElement>(`[data-target="${id}"].section-head`) ?? document.getElementById(id);
+  if (target) uncover(target);
 
   const found = findRow(id);
   if (found) {
@@ -731,15 +747,9 @@ function navigateTo(id: string): void {
     found.section.graph.setActive(id);
   }
 
-  const target = head ?? body;
   navLock = true;
   if (target) {
-    const targetTop =
-      contentPane.scrollTop +
-      target.getBoundingClientRect().top -
-      contentPane.getBoundingClientRect().top -
-      24;
-    animateScrollTo(contentPane, targetTop, 520, () => {
+    animateScrollTo(contentPane, scrollTopFor(target), 520, () => {
       navLock = false;
       if (found) found.section.graph.setActive(id);
     });
@@ -1046,6 +1056,9 @@ window.addEventListener('message', (event: MessageEvent<unknown>) => {
     // script has loaded. There is nothing left to do about it here.
     case 'shown':
       return;
+    case 'goTo':
+      goTo(message.fragment);
+      return;
     case 'contentWidth':
       document.body.style.setProperty('--content-width', `${message.value}%`);
       return;
@@ -1078,18 +1091,68 @@ document.addEventListener('click', (e) => {
   vscode.postMessage({ type: 'toggleTask', page: previewData.page, line: Number(line), checked: nowChecked });
 });
 
-// ================= in-page anchor links (footnotes etc.) =================
+// ================= in-page anchor links (headings, footnotes etc.) =================
 // VS Code webviews don't run native fragment navigation when a link is
 // clicked, and the page scrolls in inner .scroll-body containers rather
-// than the document anyway — so #hash links (footnote refs [^1] -> #fn1
-// and footnote backrefs ↩︎ -> #fnref1, plus any other anchor whose target
-// exists) get the same JS-driven soft scroll the outline uses.
+// than the document anyway — so #hash links (a table of contents, footnote
+// refs [^1] -> #fn1 and footnote backrefs ↩︎ -> #fnref1, plus any other anchor
+// whose target exists) get the same JS-driven soft scroll the outline uses.
+const anchoredHeadings = Array.from(document.querySelectorAll<HTMLElement>('.doc-title, .section-head'));
+const namedAnchors = Array.from(document.querySelectorAll<HTMLElement>('#contentInner a[name]'));
+
+/** A heading's anchor less the parts that get written wrong: case, doubled hyphens, an emoji's invisible half. */
+function looseAnchor(name: string): string {
+  return name.toLowerCase().replace(/[\u200d\ufe0e\ufe0f]/gu, '').replace(/-+/g, '-').replace(/^-|-$/g, '');
+}
+
+/**
+ * The element a fragment names: one with that id, or the `<a name>` that a lot
+ * of READMEs still link to.
+ *
+ * Failing both, a heading whose anchor is nearly that. GitHub's rule for making
+ * one has corners that people get wrong, and this preview got them wrong too
+ * until #77, so links that are a hyphen out are in documents already.
+ */
+function findAnchor(fragment: string): HTMLElement | null {
+  // The renderer writes `#café` as `#caf%C3%A9`, and the id it means is `café`.
+  let name = fragment;
+  try {
+    name = decodeURIComponent(fragment);
+  } catch {
+    // a `%` that is not an escape stands for itself
+  }
+  const exact = document.getElementById(name) ?? namedAnchors.find((a) => a.getAttribute('name') === name);
+  if (exact) return exact;
+  const loose = looseAnchor(name);
+  if (loose === '') return null;
+  return anchoredHeadings.find((heading) => looseAnchor(heading.id) === loose) ?? null;
+}
+
+/** The heading this page was opened at, by a link from another document. */
+const opensAt = previewData.fragment === undefined ? null : findAnchor(previewData.fragment);
+
+/**
+ * Takes the reader to what a fragment names. False when it names nothing here.
+ *
+ * With no element called that, `#top` and a bare `#` are the top of the page,
+ * as they are in a browser.
+ */
+function goTo(fragment: string): boolean {
+  const target = findAnchor(fragment);
+  if (!target && !/^(?:top)?$/i.test(fragment)) return false;
+  if (target) uncover(target);
+  navLock = true;
+  animateScrollTo(contentPane, target ? scrollTopFor(target) : 0, 520, () => {
+    navLock = false;
+    onScroll(); // resync the outline highlight now that scrolling settled
+  });
+  return true;
+}
+
 document.addEventListener('click', (e) => {
   const a = closestOf(e.target, 'a[href^="#"]');
   if (!a) return;
-  const href = must(a.getAttribute('href'), 'an anchor href');
-  const target = document.getElementById(href.slice(1));
-  if (!target) return; // no matching element — leave the click alone
+  if (!goTo(must(a.getAttribute('href'), 'an anchor href').slice(1))) return; // names nothing — leave the click alone
   e.preventDefault();
 
   // VS Code registers its own link handling on the window, which runs after
@@ -1098,35 +1161,6 @@ document.addEventListener('click', (e) => {
   // then its own instant scrollIntoView. Document is the last node before
   // window, so stopping here is what keeps the click ours.
   e.stopPropagation();
-
-  // A heading anchor names the section's *head*, which sits beside its body
-  // rather than inside it — so opening from the head alone would unfold the
-  // parent section and leave the one actually pointed at shut. Redirect it to
-  // the body it titles first, and both cases walk the same loop.
-  const head = target.closest('.section-head');
-  const own = head
-    ? document.getElementById(must(head.getAttribute('data-target'), 'a section target'))
-    : null;
-
-  // the target may sit in a section the user collapsed (a footnote
-  // backref points back into text that may have been folded away) — open
-  // it, and any ancestor sections, first
-  let body = (own ?? target).closest('.section-body');
-  while (body) {
-    setCollapsed(body, false);
-    body = body.parentElement?.closest('.section-body') ?? null;
-  }
-
-  const targetTop =
-    contentPane.scrollTop +
-    target.getBoundingClientRect().top -
-    contentPane.getBoundingClientRect().top -
-    24;
-  navLock = true;
-  animateScrollTo(contentPane, targetTop, 520, () => {
-    navLock = false;
-    onScroll(); // resync the outline highlight now that scrolling settled
-  });
 });
 
 // ================= real links — the host decides where they go ==========
@@ -1394,6 +1428,7 @@ requestAnimationFrame(() => {
   // document taller than the one the reader left — landing short of where they
   // were, and never recovering.
   restoreCollapsed();
+  if (opensAt) uncover(opensAt);
   contentGraph.drawGraph();
   onScroll();
   restoreScroll();

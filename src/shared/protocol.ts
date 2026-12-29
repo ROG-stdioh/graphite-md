@@ -33,6 +33,8 @@ export interface PreviewData {
    * under it, since one panel goes on to show many documents.
    */
   document: string;
+  /** The heading to open at, when a link into this document is what opened it. */
+  fragment?: string | undefined;
   headings: TocNode[];
   tables: TocNode[];
   diagrams: TocNode[];
@@ -51,9 +53,13 @@ export interface PreviewData {
  * `shown` follows every page the host sets, and what it means is in when it
  * arrives: VS Code keeps a message back until the page it is for has replaced
  * the one before it. The guard in src/webviewHtml.ts is what listens for it.
+ *
+ * `goTo` is a link into the document already on screen, written as a link to its
+ * file. There is no page to open at the heading, so this one is asked to move.
  */
 export type HostToWebview =
   | { type: 'shown' }
+  | { type: 'goTo'; fragment: string }
   | { type: 'contentWidth'; value: number }
   | { type: 'animation'; value: boolean }
   | { type: 'toggleOutline' };
@@ -119,6 +125,7 @@ const webviewToHostCheckers: Record<WebviewToHost['type'], (v: Record<string, un
 
 const hostToWebviewCheckers: Record<HostToWebview['type'], (v: Record<string, unknown>) => boolean> = {
   shown: () => true,
+  goTo: (v) => typeof v.fragment === 'string',
   contentWidth: (v) => typeof v.value === 'number',
   // A boolean and not a truthy value: the page writes it straight into an
   // attribute that the stylesheet switches on by name, so `"false"` arriving as
@@ -173,5 +180,6 @@ function isTocNodeArray(value: unknown): value is TocNode[] {
  */
 export function isPreviewData(value: unknown): value is PreviewData {
   if (!isRecord(value) || typeof value.page !== 'number' || typeof value.document !== 'string') return false;
+  if (value.fragment !== undefined && typeof value.fragment !== 'string') return false;
   return isTocNodeArray(value.headings) && isTocNodeArray(value.tables) && isTocNodeArray(value.diagrams);
 }

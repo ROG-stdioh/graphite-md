@@ -106,6 +106,9 @@ interface StubEl {
   getBoundingClientRect(): { top: number };
   closest(sel: string): StubEl | null;
   contains(node: StubEl | null): boolean;
+  matches(sel: string): boolean;
+  readonly parentElement: StubEl | null;
+  open?: boolean;
   focus(): void;
 }
 
@@ -205,6 +208,14 @@ function makeEl(tag: string): StubEl {
       }
       return false;
     },
+    // A tag, classes, or both — `details`, `.section-body.collapsed` — which is
+    // every selector the page asks an element about itself.
+    matches(sel: string): boolean {
+      const [wantedTag, ...classes] = sel.split('.');
+      const has = (c: string): boolean => this.className.split(' ').includes(c) || this.classList.contains(c);
+      return (wantedTag === '' || wantedTag === this.tag) && classes.every(has);
+    },
+    get parentElement(): StubEl | null { return this.parentEl; },
     focus() { focusedEl = el; },
   };
   return el;
@@ -346,6 +357,11 @@ function run(
     /** `document.readyState`. Left out, the page finds one already parsed. */
     readyState?: string;
     mermaid?: unknown;
+    /** The heading a link from another document opened this one at. */
+    fragment?: string;
+    /** What a query over the whole page finds, by selector. The headings a link
+     *  can name are found this way, since a near miss has to look at them all. */
+    found?: Record<string, StubEl[]>;
     /** Elements the document should already hold, by id — a section body the
      *  reader had folded, or one a click is about to fold. */
     elements?: Record<string, StubEl>;
@@ -462,8 +478,10 @@ function run(
       // has none of the three parts modelled here. The outline's is the wrap
       // this feature can hide, so it is the one worth building.
       if (sel === '.scroll-wrap') return [byId.tocPaneWrap];
+      const found = opts.found?.[sel];
+      if (found) return found;
       if (sel.includes('.section-head') && spyTarget) {
-        return [{ dataset: { target: spyTarget }, getBoundingClientRect: () => ({ top: 0 }), addEventListener() {} }];
+        return [{ id: '', dataset: { target: spyTarget }, getBoundingClientRect: () => ({ top: 0 }), addEventListener() {} }];
       }
       return [];
     },
@@ -482,12 +500,14 @@ function run(
     __PREVIEW_DATA__: {
       page: PAGE,
       document: opts.document ?? DOC,
+      ...(opts.fragment === undefined ? {} : { fragment: opts.fragment }),
       headings: tree,
       tables: opts.tables ?? tablesTree,
       diagrams: opts.diagrams ?? diagramsTree,
     } as {
       page: number;
       document: string;
+      fragment?: string;
       headings: StubTocNode[];
       tables: StubTocNode[];
       diagrams: StubTocNode[];
@@ -709,7 +729,7 @@ sectionBody.closest = (sel: string) => (sel === '.section-body' ? sectionBody : 
 
 const sectionHead = makeEl('h2');
 sectionHead.className = 'section-head';
-sectionHead.setAttribute('data-target', 'body-tables');
+sectionHead.dataset.target = 'body-tables';
 sectionHead.closest = (sel: string) => (sel === '.section-head' ? sectionHead : null);
 sectionHead.getBoundingClientRect = () => ({ top: 250 });
 
@@ -724,6 +744,79 @@ check('a heading anchor scrolls to the heading', Math.abs(anchorPane.scrollTop -
 check('a heading anchor click is intercepted', headingEv.prevented);
 check('a handled heading anchor never reaches the window',
   anchorWindow() === 0 && headingEv.stopped);
+
+// ---- links that are written every way but the one the id is ----
+// The heading is under everything that can hide it: its own section folded, the
+// section around that folded, and a `<details>` shut around the lot.
+function buried(id: string): { head: StubEl; body: StubEl; outer: StubEl; details: StubEl } {
+  const details = makeEl('details');
+  details.open = false;
+  const outer = details.appendChild(makeEl('div'));
+  outer.className = 'section-body collapsed';
+  outer.id = 'body-outer';
+  outer.classList.add('collapsed');
+  const section = outer.appendChild(makeEl('div'));
+  const head = section.appendChild(makeEl('h2'));
+  head.id = id;
+  head.className = 'section-head';
+  head.dataset.target = `body-${id}`;
+  head.closest = (sel: string) => (sel === '.section-head' ? head : null);
+  head.getBoundingClientRect = () => ({ top: 250 });
+  const body = section.appendChild(makeEl('div'));
+  body.className = 'section-body';
+  body.id = `body-${id}`;
+  body.classList.add('collapsed');
+  return { head, body, outer, details };
+}
+const HEADINGS = '.doc-title, .section-head';
+
+/** Follows a link on a page whose one heading has this id, from 500px down. */
+function follow(href: string, id: string): { ev: ClickEvent; to: number; hidden: ReturnType<typeof buried> } {
+  const hidden = buried(id);
+  const page = run('', {
+    elements: { [id]: hidden.head, [hidden.body.id]: hidden.body },
+    found: { [HEADINGS]: [hidden.head] },
+  });
+  page.byId.contentPane.scrollTop = 500;
+  const click = fireClickOn(page, makeAnchor(href));
+  return { ev: click, to: page.byId.contentPane.scrollTop, hidden };
+}
+
+const encoded = follow('#caf%C3%A9', 'café');
+check('a link the renderer percent-encoded finds the heading it names', encoded.ev.prevented && encoded.to === 726);
+check('...and opens the section, the one around it, and the <details> around both',
+  !encoded.hidden.body.classList.contains('collapsed') && !encoded.hidden.outer.classList.contains('collapsed')
+  && encoded.hidden.details.open === true);
+check('a link one hyphen short of the anchor still lands', follow('#q-a', 'q--a').to === 726);
+check('...and one without the hyphen an emoji leaves', follow('#getting-started', '-getting-started').to === 726);
+check('...and one in the wrong case', follow('#Getting-Started', 'getting-started').to === 726);
+check('a link to another heading does not land on a near miss', !follow('#q-b', 'q--a').ev.prevented);
+check('#top goes to the top of the page', follow('#top', 'setup').to === 0 && follow('#top', 'setup').ev.prevented);
+check('...and so does a bare #', follow('#', 'setup').to === 0);
+check('...but a heading called Top is what #top names', follow('#top', 'top').to === 726);
+check('a % that is not an escape is not an error', !follow('#100%', 'setup').ev.prevented);
+
+const named = makeEl('a');
+named.setAttribute('name', 'install');
+named.getBoundingClientRect = () => ({ top: 250 });
+const namedRun = run('', { found: { '#contentInner a[name]': [named] } });
+check('an <a name> is something a link can name',
+  fireClickOn(namedRun, makeAnchor('#install')).prevented && namedRun.byId.contentPane.scrollTop === 226);
+
+// ---- a link into another document ----
+const arrive = buried('setup');
+const arrived = run('', {
+  elements: { setup: arrive.head, 'body-setup': arrive.body },
+  found: { [HEADINGS]: [arrive.head] },
+  fragment: 'setup',
+  state: stateFor({ scrollTop: 900, collapsed: ['body-setup'] }),
+});
+check('a page opened by a link to a heading opens at it, not where it was last left',
+  arrived.byId.contentPane.scrollTop !== 900 && !arrive.body.classList.contains('collapsed'));
+const asked = run('', { elements: { setup: arrive.head }, found: { [HEADINGS]: [arrive.head] } });
+(asked.winHandlers.message ?? []).forEach((h) => { h({ data: { type: 'goTo', fragment: 'setup' } }); });
+asked.flushAll();
+check('...and a page already showing the document is asked to move there', asked.byId.contentPane.scrollTop === 226);
 
 // ==================== the host contract ====================
 // Everything below is what the webview says *to the host*, or what the host
@@ -1400,6 +1493,8 @@ check('the webview guard admits the payload-less toggleOutline the host sends',
 check('...and the contentWidth the host sends',
   isHostToWebview({ type: 'contentWidth', value: 60 }));
 check('...and the word that a page is on screen', isHostToWebview({ type: 'shown' }));
+check('...and the heading a link in the page is to', isHostToWebview({ type: 'goTo', fragment: 'setup' }));
+check('...but not one that names no heading', !isHostToWebview({ type: 'goTo' }));
 // Both halves of an exact-match guard, again: a near miss must not be routed,
 // and a payload of the wrong type is no better than no payload.
 check('the webview guard rejects a near-miss tag',
