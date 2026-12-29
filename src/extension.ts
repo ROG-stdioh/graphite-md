@@ -665,9 +665,10 @@ function renderIntoPanel(context: vscode.ExtensionContext) {
     // explicit and leaves the page builder interpolating plain strings.
     toWebviewUri: (absPath) => webview.asWebviewUri(vscode.Uri.file(absPath)).toString(),
     cspSource: webview.cspSource,
-    remoteImages: getRemoteImages(),
+    remoteImages: rendered.remoteImages,
     contentWidth: getContentWidth(),
     animation: getAnimation(),
+    document: docKey,
     bodyHtml: html,
     headings,
     tables,

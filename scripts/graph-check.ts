@@ -294,6 +294,19 @@ interface Harness {
   accordionByView: Record<string, StubEl>;
 }
 
+/** The document every harness shows unless a test names another. */
+const DOC = 'file:///doc.md';
+
+/** Webview state holding what a reader arranged in one document, as the page stores it. */
+function stateFor(arrangement: Record<string, unknown>, document = DOC): Record<string, unknown> {
+  return { documents: { [document]: arrangement } };
+}
+
+/** What the page has stored about one document. */
+function storedFor(harness: Harness, document = DOC): Record<string, unknown> {
+  return (harness.state.documents as Record<string, Record<string, unknown>> | undefined)?.[document] ?? {};
+}
+
 /** The rows a graph container holds. */
 function rowsIn(container: StubEl): StubEl[] {
   return container.children.filter((c) => c.className.includes('toc-row'));
@@ -325,6 +338,10 @@ function run(
   spyTarget: string,
   opts: {
     state?: Record<string, unknown>;
+    /** Which document the page shows. The page files its state under it. */
+    document?: string;
+    /** `document.readyState`. Left out, the page finds one already parsed. */
+    readyState?: string;
     mermaid?: unknown;
     /** Elements the document should already hold, by id — a section body the
      *  reader had folded, or one a click is about to fold. */
@@ -417,6 +434,7 @@ function run(
   const document = {
     documentElement: docEl,
     body: bodyEl,
+    readyState: opts.readyState,
     // A getter rather than a field: `focus()` is called on the element, by code
     // that has no reference to this object, so the value has to be read at the
     // moment it is asked for.
@@ -459,10 +477,12 @@ function run(
     // of the harness not having a mermaid.
     mermaid: opts.mermaid,
     __PREVIEW_DATA__: {
+      document: opts.document ?? DOC,
       headings: tree,
       tables: opts.tables ?? tablesTree,
       diagrams: opts.diagrams ?? diagramsTree,
     } as {
+      document: string;
       headings: StubTocNode[];
       tables: StubTocNode[];
       diagrams: StubTocNode[];
@@ -816,10 +836,21 @@ check('opening another section closes the first (at most one open)',
   && ac.accordionByView.content?.classList.contains('expanded') === false
   && ac.byId.graphContent.classList.contains('collapsed'));
 
+// The page is rebuilt after every edit, and the markup opens Content. A reader
+// working from the Diagrams view was put back on Content at every pause.
+const acAgain = run('', { state: ac.state });
+check('a re-render keeps the section that was open',
+  acAgain.accordionByView.diagrams?.classList.contains('expanded') === true
+  && !acAgain.byId.graphDiagrams.classList.contains('collapsed')
+  && acAgain.byId.graphContent.classList.contains('collapsed'));
+
 clickAccordion(ac, 'diagrams');
 check('clicking the open section closes it',
   ac.accordionByView.diagrams?.classList.contains('expanded') === false
   && ac.byId.graphDiagrams.classList.contains('collapsed'));
+const acShut = run('', { state: ac.state });
+check('...and a re-render does not open one',
+  ['graphContent', 'graphTables', 'graphDiagrams'].every((id) => acShut.byId[id]?.classList.contains('collapsed') === true));
 
 // ---- the other two views draw on demand, and are worth looking at ----
 // Only the Content graph is drawn by the init frame; Tables and Diagrams are
@@ -1113,12 +1144,12 @@ check('typographer: a missing setting falls back to the contributed default',
   resolveTypographer(undefined, TYPOGRAPHER_DEFAULT) === TYPOGRAPHER_DEFAULT);
 
 // ---- scroll position survives a re-render ----
-const s1 = run('', { state: { scrollTop: 0, collapsed: [], 'stale-field': 'from an older build' } });
+const s1 = run('', { state: { ...stateFor({ scrollTop: 0, collapsed: [] }), 'stale-field': 'from an older build' } });
 check('the store holds what the previous render left', 'stale-field' in s1.state);
 s1.byId.contentPane.scrollTop = 250;
 (s1.byId.contentPane._listeners.scroll ?? []).forEach((fn) => { fn(); });
 s1.flushAll(); // the save is deferred to a rAF
-check('scrolling stashes the position in webview state', s1.state.scrollTop === 250);
+check('scrolling stashes the position in webview state', storedFor(s1).scrollTop === 250);
 // And the save replaces the store rather than writing into it, which is what
 // `vscode.setState` does in a real webview. That is the whole reason the field
 // above exists: a persistState() that stopped writing a field would leave the
@@ -1127,11 +1158,43 @@ check('scrolling stashes the position in webview state', s1.state.scrollTop === 
 // way to tell that apart from its having been saved.
 check('a save replaces the store rather than merging into it', !('stale-field' in s1.state));
 
-const s2 = run('', { state: { scrollTop: 250 } });
+const s2 = run('', { state: stateFor({ scrollTop: 250 }) });
 check('a re-render restores the stashed scroll position', s2.byId.contentPane.scrollTop === 250);
 
 const s3 = run('', { state: {} });
 check('a re-render with no stash starts at the top', s3.byId.contentPane.scrollTop === 0);
+
+// ---- each document keeps its own place ----
+// The panel outlives the document it shows, and so does the store. Held for the
+// panel as a whole, one file's place was the next file's: opened for the first
+// time, a file came up at the depth the reader had reached in another, with the
+// other's sections folded.
+const otherFold = makeEl('div');
+const other = run('', {
+  document: 'file:///other.md',
+  state: stateFor({ scrollTop: 900, collapsed: ['body-install'] }),
+  elements: { 'body-install': otherFold },
+});
+check('a document read for the first time starts at its top', other.byId.contentPane.scrollTop === 0);
+check('...with none of the last one\'s sections folded', !otherFold.classList.contains('collapsed'));
+other.byId.contentPane.scrollTop = 40;
+(other.byId.contentPane._listeners.scroll ?? []).forEach((fn) => { fn(); });
+other.flushAll();
+check('...and reading it leaves the last one\'s place alone',
+  storedFor(other).scrollTop === 900 && storedFor(other, 'file:///other.md').scrollTop === 40);
+const back = run('', { state: other.state });
+check('going back finds the place it was left at', back.byId.contentPane.scrollTop === 900);
+
+// The store is kept for as long as the panel is open, so a reader who works
+// through a folder would otherwise grow it by a document a file. The one being
+// read is never the one dropped.
+const many = Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`file:///${i}.md`, { scrollTop: i }]));
+const crowded = run('', { state: { documents: { ...many, [DOC]: { scrollTop: 5 } } } });
+(crowded.byId.contentPane._listeners.scroll ?? []).forEach((fn) => { fn(); });
+crowded.flushAll();
+const kept = Object.keys(crowded.state.documents as Record<string, unknown>);
+check('only so many documents are remembered, the latest ones',
+  kept.length === 50 && kept.at(-1) === DOC && kept.includes('file:///79.md') && !kept.includes('file:///0.md'));
 
 // ---- a section the reader folded survives a re-render ----
 // Collapse is a class on the element, and a re-render replaces every element —
@@ -1142,7 +1205,7 @@ check('a re-render with no stash starts at the top', s3.byId.contentPane.scrollT
 const folded = makeEl('div');
 const untouched = makeEl('div');
 run('', {
-  state: { collapsed: ['body-folded'] },
+  state: stateFor({ collapsed: ['body-folded'] }),
   elements: { 'body-folded': folded, 'body-untouched': untouched },
 });
 check(
@@ -1154,11 +1217,14 @@ check(
 // deleted that section while the panel was showing another file. It is skipped
 // rather than chased — and skipping has to not throw, since the id comes back
 // out of a store this program does not own.
-check('a remembered id the document no longer has is skipped', run('', { state: { collapsed: ['body-deleted'] } }).rows.length === 7);
+check('a remembered id the document no longer has is skipped', run('', { state: stateFor({ collapsed: ['body-deleted'] }) }).rows.length === 7);
 // The store is the host's, so its contents are `unknown` until read — the same
 // reason getState is typed the way it is. A value that is not a list of strings
 // is ignored rather than iterated.
-check('a collapsed value that is not a list is ignored', run('', { state: { collapsed: 'not-an-array' } }).rows.length === 7);
+check('a collapsed value that is not a list is ignored', run('', { state: stateFor({ collapsed: 'not-an-array' }) }).rows.length === 7);
+check('...and neither is a store that is not the shape this page writes',
+  run('', { state: { documents: 'nonsense', view: 7 } }).rows.length === 7
+  && run('', { state: { documents: { [DOC]: null } } }).rows.length === 7);
 
 // ---- clicking a heading folds its section, and remembers it ----
 // This handler moved from the heading element to the document when re-renders
@@ -1181,7 +1247,7 @@ check('a heading click folds its section', clickBody.classList.contains('collaps
 check('...and the arrow turns with it', chev.classList.contains('collapsed'));
 check(
   '...and the fold is recorded for the next render',
-  Array.isArray(hc.state.collapsed) && hc.state.collapsed.includes('body-click')
+  Array.isArray(storedFor(hc).collapsed) && (storedFor(hc).collapsed as unknown[]).includes('body-click')
 );
 
 fireClickOn(hc, clickHead);
@@ -1189,7 +1255,7 @@ check('clicking it again unfolds the section', !clickBody.classList.contains('co
 check('...turns the arrow back', !chev.classList.contains('collapsed'));
 check(
   '...and drops it from the record',
-  Array.isArray(hc.state.collapsed) && !hc.state.collapsed.includes('body-click')
+  Array.isArray(storedFor(hc).collapsed) && !(storedFor(hc).collapsed as unknown[]).includes('body-click')
 );
 
 // ---- an outline that cannot lay itself out says so ----
@@ -1230,6 +1296,17 @@ check('...saying how many diagrams will not be drawn',
 // from passing for a webview that always warns.
 check('a document with no diagrams loads without a word',
   run('', { diagrams: [] }).posted.length === 0);
+
+// ---- mermaid's script comes after this one ----
+// It is the slow one, and nothing on the page but the diagrams waits for it. So
+// the page is running before mermaid is there, which looks exactly like mermaid
+// having failed to load, and warning about that would be crying wolf on every
+// document with a diagram in it.
+const early = run('', { readyState: 'loading' });
+check('a page still being parsed does not report mermaid missing', postedLogs(early).length === 0);
+(early.handlers.DOMContentLoaded ?? []).forEach((h) => { h(); });
+check('...and does once it has been parsed and mermaid is not there',
+  postedLogs(early).some((m) => m.message.includes('mermaid')));
 
 // ---- a diagram that fails to render -> the host's Output Channel ----
 // mermaid rejects asynchronously and this file is synchronous from top to
@@ -1350,6 +1427,7 @@ const page = buildWebviewHtml({
   remoteImages: false,
   contentWidth: 60,
   animation: true,
+  document: DOC,
   bodyHtml: '<p>body</p>',
   headings: [],
   tables: [],

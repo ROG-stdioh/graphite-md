@@ -20,9 +20,8 @@ import { oneLine } from '../logger';
 
 // First statement in the bundle, and deliberately so. In the webview the
 // `performance` clock starts at navigation, so this reading is how long the page
-// took to parse its HTML and the two scripts ahead of ours — mermaid.min.js
-// among them. That is most of what opening the preview costs, and nothing later
-// in this file can recover it.
+// took to parse its HTML and get this script running. Nothing later in this file
+// can recover it. mermaid is not in it: its script comes after this one.
 mark('page → script');
 
 const vscode = acquireVsCodeApi();
@@ -34,7 +33,7 @@ const vscode = acquireVsCodeApi();
 const rawPreviewData: unknown = window.__PREVIEW_DATA__;
 const previewData: PreviewData = isPreviewData(rawPreviewData)
   ? rawPreviewData
-  : { headings: [], tables: [], diagrams: [] };
+  : { document: '', headings: [], tables: [], diagrams: [] };
 
 /**
  * Fails loudly on an element the host's own template guarantees.
@@ -319,8 +318,42 @@ const contentPane = byId('contentPane');
 // It is one object rather than one value, because `setState` replaces what is
 // there rather than merging into it: two features writing their own field
 // independently would each erase the other's.
+//
+// The panel outlives the document, too: the preview follows the reader from one
+// file to the next. So whatever is about a document is filed under it. Kept
+// loose, it opened one file at the place the reader had reached in another, with
+// the other's sections folded (#72). How the outline is arranged is about the
+// panel, and stays with it.
+
+/** The outline's three views, one of which is open at a time. */
+type ViewName = 'content' | 'tables' | 'diagrams';
+
+/** What the reader has arranged in one document. */
+interface Arrangement {
+  /** Null when the document has not been read in this panel yet. */
+  scrollTop: number | null;
+  /** The ids of the section bodies folded away. */
+  collapsed: string[];
+  /** The `<details>` the reader has opened or shut, by name — see `detailsByName`. */
+  details: [string, boolean][];
+  /** How tall each diagram came out, by id — see `holdDiagramSpace`. */
+  diagrams: [string, number][];
+}
+
+interface SavedState {
+  outlineCollapsed: boolean;
+  /** The outline view that is open, or null when the reader has shut all three. */
+  view: ViewName | null;
+  arrangement: Arrangement;
+  /** Every other document's arrangement, as it was stored. Read when its turn comes. */
+  others: [string, unknown][];
+}
+
+/** How many documents are remembered. The one longest unread is dropped first. */
+const REMEMBERED_DOCUMENTS = 50;
+
 const restored = readState(vscode.getState());
-const persistedScrollTop = restored.scrollTop;
+const persistedScrollTop = restored.arrangement.scrollTop;
 
 /**
  * The ids of the section bodies the reader has folded away.
@@ -333,7 +366,7 @@ const persistedScrollTop = restored.scrollTop;
  * Held as ids rather than as element references for the same reason: the
  * elements do not survive, and an id can be looked up again once they exist.
  */
-const collapsedBodies = new Set<string>(restored.collapsed);
+const collapsedBodies = new Set<string>(restored.arrangement.collapsed);
 
 /**
  * Whether the reader has the outline pane folded away.
@@ -346,12 +379,61 @@ const collapsedBodies = new Set<string>(restored.collapsed);
  */
 let outlineCollapsed = restored.outlineCollapsed;
 
+/** The outline view that is open. Remembered for the reason above. */
+let openView = restored.view;
+
+const arrangedDetails = new Map(restored.arrangement.details);
+const diagramHeights = new Map(restored.arrangement.diagrams);
+
+/**
+ * Whether the reader has moved the page themselves since it loaded.
+ *
+ * Until they do, the page is on its way back to where they left it, and it may
+ * not be able to get there at once: a document whose diagrams are not drawn yet
+ * is shorter than it will be, so the first attempt stops short.
+ */
+let readerMoved = false;
+for (const type of ['wheel', 'keydown', 'mousedown']) {
+  window.addEventListener(type, () => {
+    readerMoved = true;
+  }, { passive: true, capture: true });
+}
+
+/** Whether the page has reached its final height, so that where the pane is means something. */
+let settled = false;
+
+function restoreScroll(): void {
+  if (persistedScrollTop !== null && !readerMoved) contentPane.scrollTop = persistedScrollTop;
+}
+
 function persistState(): void {
-  vscode.setState({
-    scrollTop: contentPane.scrollTop,
+  // Written while the page is still finding its place, the pane's position
+  // would replace the one it is looking for.
+  const placed = settled || readerMoved || persistedScrollTop === null;
+  const arrangement: Arrangement = {
+    scrollTop: placed ? contentPane.scrollTop : persistedScrollTop,
     collapsed: [...collapsedBodies],
+    details: [...arrangedDetails],
+    diagrams: [...diagramHeights],
+  };
+  vscode.setState({
     outlineCollapsed,
+    view: openView,
+    // This document goes last, which is what makes the first the one longest unread.
+    documents: Object.fromEntries([...restored.others, [previewData.document, arrangement]]),
   });
+}
+
+function recordOf(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+}
+
+/** The `[name, value]` pairs in a stored list whose value is of the type asked for. */
+function pairsOf<T extends boolean | number>(value: unknown, type: 'boolean' | 'number'): [string, T][] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (pair): pair is [string, T] => Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === type
+  );
 }
 
 /**
@@ -359,26 +441,32 @@ function persistState(): void {
  *
  * `getState()` is typed `unknown`, and it is right to be: the value comes back
  * from the host, and this file is the only thing that ever put anything in it.
- * Reading the three fields out is a check, not an assertion.
+ * Reading the fields out is a check, not an assertion.
  */
-function readState(
-  raw: unknown
-): { scrollTop: number | null; collapsed: string[]; outlineCollapsed: boolean } {
-  if (typeof raw !== 'object' || raw === null) {
-    return { scrollTop: null, collapsed: [], outlineCollapsed: false };
-  }
-  const { scrollTop, collapsed, outlineCollapsed: rawOutline } = raw as {
-    scrollTop?: unknown;
-    collapsed?: unknown;
-    outlineCollapsed?: unknown;
-  };
+function readState(raw: unknown): SavedState {
+  const state = recordOf(raw);
+  const documents = recordOf(state.documents);
+  const own = recordOf(documents[previewData.document]);
+  const { view } = state;
   return {
-    scrollTop: typeof scrollTop === 'number' ? scrollTop : null,
-    collapsed: Array.isArray(collapsed) ? collapsed.filter((id): id is string => typeof id === 'string') : [],
     // Strictly `true`, not truthy: the store is the host's and may hold what
     // some other build of this page wrote, and only this page's own `true`
     // means the reader folded the pane.
-    outlineCollapsed: rawOutline === true,
+    outlineCollapsed: state.outlineCollapsed === true,
+    // Null is an answer here, the one that says all three are shut. Anything
+    // that is no answer is the view a new panel opens on.
+    view: view === null || view === 'tables' || view === 'diagrams' ? view : 'content',
+    arrangement: {
+      scrollTop: typeof own.scrollTop === 'number' ? own.scrollTop : null,
+      collapsed: Array.isArray(own.collapsed)
+        ? own.collapsed.filter((id): id is string => typeof id === 'string')
+        : [],
+      details: pairsOf<boolean>(own.details, 'boolean'),
+      diagrams: pairsOf<number>(own.diagrams, 'number'),
+    },
+    others: Object.entries(documents)
+      .filter(([key]) => key !== previewData.document)
+      .slice(1 - REMEMBERED_DOCUMENTS),
   };
 }
 
@@ -387,8 +475,6 @@ const contentGraph = buildGraph(byId('graphContent'), previewData.headings);
 const tablesGraph = buildGraph(byId('graphTables'), previewData.tables);
 const diagramsGraph = buildGraph(byId('graphDiagrams'), previewData.diagrams);
 doneGraphs();
-
-type ViewName = 'content' | 'tables' | 'diagrams';
 
 interface Section {
   graph: Graph;
@@ -431,41 +517,44 @@ function mustViewName(value: string | undefined): ViewName {
   return value as ViewName;
 }
 
-function findRow(id: string): { section: Section; row: TocRow } | null {
-  for (const section of Object.values(sectionMap)) {
+function findRow(id: string): { view: ViewName; section: Section; row: TocRow } | null {
+  for (const [view, section] of Object.entries(sectionMap)) {
     const row = section.graph.rows.find((candidate) => candidate.target === id);
-    if (row) return { section, row };
+    if (row) return { view: mustViewName(view), section, row };
   }
   return null;
 }
 
 // ================= accordion: at most one section expanded =================
-function collapseAllSections(): void {
+/** Opens one of the outline's views and shuts the others, or shuts all three. */
+function applyView(view: ViewName | null): void {
   Object.values(sectionMap).forEach((section) => {
     section.header.classList.remove('expanded');
     section.body.classList.add('collapsed');
   });
+  if (view === null) return;
+  const { header, body, graph } = sectionMap[view];
+  header.classList.add('expanded');
+  body.classList.remove('collapsed');
+  requestAnimationFrame(() => {
+    graph.drawGraph();
+  });
 }
 
-function expandSection(section: Section): void {
-  collapseAllSections();
-  section.header.classList.add('expanded');
-  section.body.classList.remove('collapsed');
-  requestAnimationFrame(() => {
-    section.graph.drawGraph();
-  });
+function showView(view: ViewName | null): void {
+  openView = view;
+  applyView(view);
+  persistState();
 }
 
 document.querySelectorAll<HTMLElement>('.accordion-header').forEach((header) => {
   header.addEventListener('click', () => {
-    const view = mustViewName(header.dataset.view);
-    if (header.classList.contains('expanded')) {
-      collapseAllSections();
-    } else {
-      expandSection(sectionMap[view]);
-    }
+    showView(header.classList.contains('expanded') ? null : mustViewName(header.dataset.view));
   });
 });
+
+// The markup opens Content, so only another answer has anything to put back.
+if (openView !== 'content') applyView(openView);
 
 // ================= collapsible content sections (prose collapse — separate
 //                    from the TOC graph, which is never collapsible itself) =================
@@ -547,6 +636,34 @@ function restoreCollapsed(): void {
   }
 }
 
+/**
+ * The document's own `<details>`, by a name that survives a re-render.
+ *
+ * They fold like a section does and are lost to a re-render the same way, so
+ * without this an edit inside an open one shut it under the author at every
+ * pause. They carry no id, so each is named by its summary, and numbered when
+ * two say the same thing.
+ */
+const detailsByName = new Map<string, HTMLDetailsElement>();
+document.querySelectorAll<HTMLDetailsElement>('#contentInner details').forEach((el) => {
+  const title = el.querySelector('summary')?.textContent.trim() ?? '';
+  let name = title;
+  for (let n = 1; detailsByName.has(name); n++) name = `${title} ${n}`;
+  detailsByName.set(name, el);
+  const open = arrangedDetails.get(name);
+  if (open !== undefined) el.open = open;
+});
+
+// `toggle` does not bubble, so it is caught on the way down.
+document.addEventListener('toggle', (e) => {
+  for (const [name, el] of detailsByName) {
+    if (el === e.target) {
+      arrangedDetails.set(name, el.open);
+      persistState();
+    }
+  }
+}, true);
+
 function expandAncestors(headEl: HTMLElement): void {
   let node = headEl.closest('.section-body');
   while (node) {
@@ -609,7 +726,7 @@ function navigateTo(id: string): void {
   const found = findRow(id);
   if (found) {
     if (found.section.body.classList.contains('collapsed')) {
-      expandSection(found.section);
+      showView(found.view);
     }
     found.section.graph.setActive(id);
   }
@@ -1108,7 +1225,6 @@ if (window.ResizeObserver) {
 // to the top. Where it is stashed, and why that store is one object rather than
 // one value, is in the webview-state block at the top of this file.
 let saveScrollScheduled = false;
-let userScrolled = false;
 contentPane.addEventListener('scroll', () => {
   if (!saveScrollScheduled) {
     saveScrollScheduled = true;
@@ -1118,15 +1234,6 @@ contentPane.addEventListener('scroll', () => {
     });
   }
 }, { passive: true });
-contentPane.addEventListener('wheel', () => {
-  userScrolled = true;
-}, { passive: true });
-
-// ================= mermaid =================
-// startOnLoad is off because we render the diagrams ourselves, so we can
-// re-apply the restored scroll position once the diagrams change the
-// page height (mermaid replaces each .mermaid's content asynchronously)
-const mermaid = window.mermaid;
 
 /**
  * A message for the host's Output Channel.
@@ -1162,24 +1269,80 @@ function describeError(err: unknown): string {
   }
 }
 
-// The profile is printed once, when both halves of the load have settled: the
-// init frame and mermaid's own (asynchronous, and much slower) pass. Either can
-// finish first, so neither can print on its own without reporting a half-empty
-// list. Both flags are also what let a release build skip the report entirely —
-// see the guard in reportWhenSettled.
+// The page has two halves to finish: the init frame, and mermaid's own
+// asynchronous and much slower pass. Either can finish first, and nothing about
+// the page's height is final until both have.
 let mermaidDone = false;
 let initDone = false;
 
-function reportWhenSettled(): void {
-  if (!profiling) return;
+function settle(): void {
   if (!mermaidDone || !initDone) return;
+  restoreScroll();
+  settled = true;
+  // The heights are new, and a reader who never scrolls would leave them unsaved.
+  if (diagramBoxes.length > 0) persistState();
+  if (!profiling) return;
   report(
     `preview load · ${previewData.headings.length} headings, ${previewData.tables.length} tables, ${previewData.diagrams.length} diagrams`
   );
 }
 
-if (mermaid) {
+// ================= mermaid =================
+const diagramBoxes = Array.from(document.querySelectorAll<HTMLElement>('#contentInner .mermaid'));
+
+/**
+ * Leaves room for the diagrams until they are drawn.
+ *
+ * Until mermaid has run, a diagram is its source in a box of some other height.
+ * After an edit that is a jump in the page followed by a jump back, wherever
+ * the reader is below one. The page this one replaced knew how tall each came
+ * out, so the boxes start at that, with the source not shown. See `.drawing` in
+ * preview.css.
+ */
+function holdDiagramSpace(): void {
+  if (diagramBoxes.length === 0) return;
+  document.body.classList.add('drawing');
+  for (const box of diagramBoxes) {
+    const height = diagramHeights.get(box.id);
+    if (height !== undefined) box.style.height = `${height}px`;
+  }
+}
+
+/** Lets the boxes be the size of what was drawn, and remembers it for the next page. */
+function releaseDiagramSpace(): void {
+  document.body.classList.remove('drawing');
+  for (const box of diagramBoxes) box.style.height = '';
+  for (const box of diagramBoxes) {
+    // Nothing in a folded section has a height, and that says nothing about how
+    // tall the diagram is.
+    if (box.offsetHeight > 0) diagramHeights.set(box.id, box.offsetHeight);
+  }
+}
+
+function drawDiagrams(): void {
+  const finish = (): void => {
+    releaseDiagramSpace();
+    mermaidDone = true;
+    settle();
+  };
+
+  const { mermaid } = window;
+  if (!mermaid) {
+    // No mermaid on the page. Since the tag is emitted only for a document that
+    // has a diagram, that is the ordinary state for most documents — but it is
+    // also what a document *with* diagrams looks like when the file failed to
+    // load, and the page cannot tell those apart from mermaid's absence alone. It
+    // does know how many diagrams it was handed, which is the half that does.
+    if (previewData.diagrams.length > 0) {
+      logToHost('warn', `this document has ${previewData.diagrams.length} diagrams but mermaid did not load`);
+    }
+    finish();
+    return;
+  }
+
   mermaid.initialize({
+    // Off because we draw the diagrams ourselves, so that the page knows when
+    // they are done and its height is final.
     startOnLoad: false,
     theme: 'dark',
     themeVariables: {
@@ -1193,7 +1356,6 @@ if (mermaid) {
       fontFamily: '-apple-system, Segoe UI, Inter, sans-serif',
     },
   });
-  const heightBefore = contentPane.scrollHeight;
   // Times the whole async pass, not just the call: what a reader waits for is
   // the moment the diagrams are on screen, which is when this promise settles.
   const doneMermaid = span('mermaid.run');
@@ -1201,29 +1363,20 @@ if (mermaid) {
     .run({ querySelector: '.mermaid' })
     .then(() => {
       doneMermaid();
-      mermaidDone = true;
-      if (!userScrolled && contentPane.scrollHeight !== heightBefore && persistedScrollTop !== null) {
-        contentPane.scrollTop = persistedScrollTop;
-      }
-      reportWhenSettled();
+      finish();
     })
     .catch((err: unknown) => {
       doneMermaid();
-      mermaidDone = true;
       logToHost('error', `failed to render mermaid diagrams: ${describeError(err)}`);
-      reportWhenSettled();
+      finish();
     });
-} else {
-  // No mermaid on the page. Since the tag is emitted only for a document that
-  // has a diagram, that is the ordinary state for most documents — but it is
-  // also what a document *with* diagrams looks like when the file failed to
-  // load, and the page cannot tell those apart from mermaid's absence alone. It
-  // does know how many diagrams it was handed, which is the half that does.
-  if (previewData.diagrams.length > 0) {
-    logToHost('warn', `this document has ${previewData.diagrams.length} diagrams but mermaid did not load`);
-  }
-  mermaidDone = true;
 }
+
+holdDiagramSpace();
+// mermaid's own script comes after this one, so while the page is still being
+// read it is not here yet. See the tag in webviewHtml.ts for why.
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', drawDiagrams);
+else drawDiagrams();
 
 // ================= init =================
 requestAnimationFrame(() => {
@@ -1238,10 +1391,16 @@ requestAnimationFrame(() => {
   restoreCollapsed();
   contentGraph.drawGraph();
   onScroll();
-  if (persistedScrollTop !== null) contentPane.scrollTop = persistedScrollTop;
+  restoreScroll();
   doneInit();
   initDone = true;
-  reportWhenSettled();
+  settle();
+});
+// A picture has no height until it has loaded, so one above the reader's place
+// moves it. This is the last of them. Not the window's `load`, which the guard in
+// webviewHtml.ts stops once the page is on screen.
+document.addEventListener('readystatechange', () => {
+  if (document.readyState === 'complete') restoreScroll();
 });
 window.addEventListener('resize', () => requestAnimationFrame(() => {
   contentGraph.drawGraph();

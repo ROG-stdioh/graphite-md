@@ -25,6 +25,8 @@ export interface WebviewHtmlOptions {
   contentWidth: number;
   /** Whether the `graphiteMd.animation` setting is on — see the body below. */
   animation: boolean;
+  /** The document's URI, as text — see PreviewData. */
+  document: string;
   bodyHtml: string;
   headings: TocNode[];
   tables: TocNode[];
@@ -89,6 +91,7 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
   ].join('; ');
 
   const initialData: PreviewData = {
+    document: options.document,
     headings: options.headings,
     tables: options.tables,
     diagrams: options.diagrams,
@@ -156,6 +159,12 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
   // side that knows which one it built, and the webview reports the second to
   // the Output Channel. That is the whole reason the decision lives here rather
   // than being left to a runtime check in the page.
+  //
+  // It is the last script, after preview.js, because it is the slow one and
+  // nothing on the page waits for it but the diagrams. VS Code shows a page 200
+  // ms after writing it, finished or not, and with mermaid first a slow parse
+  // meant the reader was shown a page no script had touched yet: at the top of
+  // the document, with an empty outline (#72).
   const mermaidTag =
     options.diagrams.length === 0
       ? ''
@@ -212,8 +221,8 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
   </div>
 
   <script nonce="${nonce}">window.__PREVIEW_DATA__ = ${JSON.stringify(initialData)};</script>
-${mermaidTag}  <script nonce="${nonce}" src="${mediaUrl('preview.js')}"></script>
-</body>
+  <script nonce="${nonce}" src="${mediaUrl('preview.js')}"></script>
+${mermaidTag}</body>
 </html>`;
 }
 

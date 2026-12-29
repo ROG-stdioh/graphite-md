@@ -363,6 +363,7 @@ async function main(): Promise<void> {
         remoteImages: false,
         contentWidth: 60,
         animation: true,
+        document: 'file:///doc.md',
         bodyHtml: rendered.html,
         headings: rendered.headings,
         tables: rendered.tables,

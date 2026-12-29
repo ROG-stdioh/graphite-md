@@ -205,6 +205,13 @@ h4.section-head, h5.section-head, h6.section-head{ font-family: var(--serif); fo
 .katex-display .katex{ background: none; padding: 0; border-radius: 0; }
 
 /* mermaid */
+/* While mermaid is still drawing, a box keeps the height its diagram had on the
+   page this one replaced, and does not show the diagram's source in it. Both
+   are what a reader saw change shape after every edit. main.ts takes the class
+   off when the drawing is over, so a diagram that could not be drawn still
+   shows its text. */
+body.drawing .mermaid{ overflow: hidden; }
+body.drawing .mermaid:not(:has(svg)){ color: transparent; }
 .mermaid{ margin: 16px 0; background: var(--bg-code); border: 1px solid var(--border); border-radius: 8px; padding: 14px; overflow-x: auto; }
 
 /* callout / blockquote — rounded, orange rail, background dissolves via a

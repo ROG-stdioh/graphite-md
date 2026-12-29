@@ -23,6 +23,11 @@ export interface TocNode {
 
 /** Everything the webview needs to draw its outline, sent once at load. */
 export interface PreviewData {
+  /**
+   * Which document this page shows. The page files what the reader arranges
+   * under it, since one panel goes on to show many documents.
+   */
+  document: string;
   headings: TocNode[];
   tables: TocNode[];
   diagrams: TocNode[];
@@ -151,6 +156,6 @@ function isTocNodeArray(value: unknown): value is TocNode[] {
  * leaving a half-drawn graph.
  */
 export function isPreviewData(value: unknown): value is PreviewData {
-  if (!isRecord(value)) return false;
+  if (!isRecord(value) || typeof value.document !== 'string') return false;
   return isTocNodeArray(value.headings) && isTocNodeArray(value.tables) && isTocNodeArray(value.diagrams);
 }
