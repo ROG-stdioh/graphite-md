@@ -23,6 +23,27 @@ let currentPanel: vscode.WebviewPanel | undefined;
 let currentDoc: vscode.TextDocument | undefined;
 
 /**
+ * What the page on screen was built from.
+ *
+ * Assigning `webview.html` throws the page away and loads another, and on a
+ * slow machine the reader watches it happen: the top of the document, diagrams
+ * as raw text, an empty outline, then the page again (#72). So a render has to
+ * be able to tell that it would only rebuild the page already there, and this
+ * is everything that reaches the page through that assignment. The reading
+ * width and the fold's speed are not in it: they are pushed to the live page.
+ *
+ * The text rather than `document.version`, which starts again from 1 when a
+ * file is closed and reopened, and would then call a changed file unchanged.
+ */
+interface RenderedPage {
+  uri: string;
+  source: string;
+  remoteImages: boolean;
+  typographer: boolean;
+}
+let rendered: RenderedPage | undefined;
+
+/**
  * What has already been said about the document on screen.
  *
  * Both are keyed on the document and reset when the preview moves to another
@@ -113,13 +134,16 @@ function logFromWebview(level: 'info' | 'warn' | 'error', message: string): void
  * dropping it: a render reads the document rather than a queue of edits, so the
  * one that runs when the panel comes back carries every change that happened
  * while it was away. `onDidChangeViewState` is where that one is triggered.
+ *
+ * Saving a file with nothing changed arrives here as a change event too, which
+ * is one of the reasons the render at the end is conditional.
  */
 function scheduleRender(context: vscode.ExtensionContext): void {
   cancelScheduledRender();
   renderTimer = setTimeout(() => {
     renderTimer = undefined;
     if (currentPanel?.visible !== true) return;
-    renderIntoPanel(context);
+    renderIfStale(context);
   }, RENDER_DEBOUNCE_MS);
 }
 
@@ -189,15 +213,18 @@ export function activate(context: vscode.ExtensionContext) {
 
       currentPanel.onDidDispose(() => {
         currentPanel = undefined;
+        rendered = undefined;
         cancelScheduledRender();
         log.info('preview closed');
       });
 
       // The other half of the debounce's skip above: a panel that was hidden
       // while the document changed is showing content from before the edits, so
-      // it renders once on the way back — however many edits it missed.
+      // it renders once on the way back — however many edits it missed. The
+      // event also fires when only the focus moved, with nothing hidden and
+      // nothing missed, and then there is nothing to do.
       currentPanel.onDidChangeViewState((e) => {
-        if (e.webviewPanel.visible) renderIntoPanel(context);
+        if (e.webviewPanel.visible) renderIfStale(context);
       });
 
       // `message` arrives as `any` — onDidReceiveMessage is typed that way, and
@@ -236,7 +263,7 @@ export function activate(context: vscode.ExtensionContext) {
       log.info(`preview opened · tracking ${oneLine(path.basename(currentDoc.fileName))}`);
     }
 
-    renderIntoPanel(context);
+    renderIfStale(context);
   };
 
   context.subscriptions.push(
@@ -280,11 +307,15 @@ export function activate(context: vscode.ExtensionContext) {
     // switch which document the preview tracks when focus moves to another markdown file.
     // Not debounced: focus moving is a deliberate act, not something that arrives
     // in a burst, and it needs the immediate feedback the keystrokes do not.
+    //
+    // A hidden panel only has its title moved along. It renders when it is shown
+    // again, like one that missed an edit.
     vscode.window.onDidChangeActiveTextEditor((editor) => {
       if (currentPanel && editor && editor.document.languageId === 'markdown') {
         currentDoc = editor.document;
+        currentPanel.title = path.basename(currentDoc.fileName);
         cancelScheduledRender();
-        renderIntoPanel(context);
+        if (currentPanel.visible) renderIfStale(context);
       }
     }),
 
@@ -310,8 +341,14 @@ export function activate(context: vscode.ExtensionContext) {
       // the page's CSP, which is part of the document, so changing it needs a
       // new one. Scroll position is lost, which is the honest cost of changing
       // what the page is allowed to load.
-      if (currentPanel && e.affectsConfiguration('graphiteMd.remoteImages')) {
-        renderIntoPanel(context);
+      //
+      // The typographer rewrites the document's own text, so it takes the same
+      // route. A hidden panel catches up when it is shown.
+      if (
+        currentPanel?.visible === true &&
+        (e.affectsConfiguration('graphiteMd.remoteImages') || e.affectsConfiguration('graphiteMd.typographer'))
+      ) {
+        renderIfStale(context);
       }
     })
   );
@@ -541,6 +578,24 @@ async function openLink(href: string, doc: vscode.TextDocument): Promise<void> {
   }
 }
 
+/**
+ * Renders, unless the page that would come out is the one already on screen.
+ *
+ * Every trigger goes through here. None of them can know on its own whether
+ * anything changed: focus moves without an edit, a file is saved untouched, a
+ * tab is shown again an hour later.
+ */
+function renderIfStale(context: vscode.ExtensionContext): void {
+  if (!currentDoc) return;
+  const upToDate =
+    rendered !== undefined &&
+    rendered.uri === currentDoc.uri.toString() &&
+    rendered.source === currentDoc.getText() &&
+    rendered.remoteImages === getRemoteImages() &&
+    rendered.typographer === getTypographer();
+  if (!upToDate) renderIntoPanel(context);
+}
+
 function renderIntoPanel(context: vscode.ExtensionContext) {
   if (!currentPanel || !currentDoc) return;
   // Captured because the guard above narrows the module-level `currentPanel`
@@ -576,11 +631,15 @@ function renderIntoPanel(context: vscode.ExtensionContext) {
   const startedAt = performance.now();
   const source = currentDoc.getText();
   const textDone = performance.now();
+  // Before the render rather than after it, so that a document which cannot be
+  // rendered counts as shown too: its error page is what this source produces,
+  // and rebuilding it on every change of focus would produce it again.
+  rendered = { uri: docKey, source, remoteImages: getRemoteImages(), typographer: getTypographer() };
   let result;
   try {
     result = renderMarkdown(source, {
       resolveImage: imageSourceResolver(webview, currentDoc),
-      typographer: getTypographer(),
+      typographer: rendered.typographer,
     });
   } catch (err) {
     log.error('failed to render document', err);
