@@ -33,7 +33,7 @@ const vscode = window.graphiteApi ?? acquireVsCodeApi();
 const rawPreviewData: unknown = window.__PREVIEW_DATA__;
 const previewData: PreviewData = isPreviewData(rawPreviewData)
   ? rawPreviewData
-  : { document: '', headings: [], tables: [], diagrams: [] };
+  : { page: -1, document: '', headings: [], tables: [], diagrams: [] };
 
 /**
  * Fails loudly on an element the host's own template guarantees.
@@ -1075,7 +1075,7 @@ document.addEventListener('click', (e) => {
   if (line === undefined) return;
   const nowChecked = !box.classList.contains('checked');
   box.classList.toggle('checked', nowChecked); // optimistic — avoids a flicker before the doc-edit round-trips
-  vscode.postMessage({ type: 'toggleTask', line: Number(line), checked: nowChecked });
+  vscode.postMessage({ type: 'toggleTask', page: previewData.page, line: Number(line), checked: nowChecked });
 });
 
 // ================= in-page anchor links (footnotes etc.) =================
@@ -1150,7 +1150,7 @@ document.addEventListener('click', (e) => {
   // Both routes are the host's to route, and only one of them knows where a
   // relative path should land — so the event stops here.
   e.stopPropagation();
-  vscode.postMessage({ type: 'openLink', href });
+  vscode.postMessage({ type: 'openLink', page: previewData.page, href });
 });
 
 // ================= halftone dot grid — computed from real pixel size, never stretched =================

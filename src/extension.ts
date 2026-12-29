@@ -36,12 +36,18 @@ let currentDoc: vscode.TextDocument | undefined;
  * file is closed and reopened, and would then call a changed file unchanged.
  */
 interface RenderedPage {
+  /** The page's own number, which its messages carry back — see WebviewToHost. */
+  page: number;
   uri: string;
   source: string;
   remoteImages: boolean;
   typographer: boolean;
 }
 let rendered: RenderedPage | undefined;
+let lastPage = 0;
+
+/** Watches the folder the document is in — see `watchSource`. */
+let sourceWatcher: vscode.FileSystemWatcher | undefined;
 
 /**
  * What has already been said about the document on screen.
@@ -153,6 +159,58 @@ function cancelScheduledRender(): void {
   renderTimer = undefined;
 }
 
+/** Points the preview at a document. The render is the caller's to ask for. */
+function track(context: vscode.ExtensionContext, doc: vscode.TextDocument): void {
+  const moved = doc.uri.toString() !== currentDoc?.uri.toString();
+  currentDoc = doc;
+  if (currentPanel) currentPanel.title = path.basename(doc.fileName);
+  if (moved || !sourceWatcher) watchSource(context, doc.uri);
+}
+
+/**
+ * Hears of the file changing on disk while it is open in no tab.
+ *
+ * An open document is VS Code's to keep in step with its file, and says so
+ * through `onDidChangeTextDocument`. A closed one is nobody's: a `git checkout`
+ * or another editor changed the file, and the preview went on showing the text
+ * it had (#73).
+ */
+function watchSource(context: vscode.ExtensionContext, uri: vscode.Uri): void {
+  sourceWatcher?.dispose();
+  sourceWatcher = undefined;
+  // Undefined for a scheme with no file system behind it, such as an untitled
+  // document or a notebook cell, and there is nothing there to watch.
+  if (vscode.workspace.fs.isWritableFileSystem(uri.scheme) === undefined) return;
+
+  // The folder and a comparison rather than the name. A pattern is a glob, and
+  // `[draft].md` is a name that is not the glob it looks like.
+  const folder = new vscode.RelativePattern(vscode.Uri.joinPath(uri, '..'), '*');
+  const changed = (file: vscode.Uri): void => {
+    if (file.toString() === uri.toString() && currentDoc?.isClosed === true) scheduleRender(context);
+  };
+  sourceWatcher = vscode.workspace.createFileSystemWatcher(folder);
+  sourceWatcher.onDidChange(changed);
+  // Plenty of tools save by writing a new file over the old one.
+  sourceWatcher.onDidCreate(changed);
+}
+
+/**
+ * The document the preview is showing, as it is now.
+ *
+ * VS Code closes a document some time after its last tab goes. The object lives
+ * on with the text it had at that moment, so reading it is reading the past.
+ * Opening it again reads the file, and gives back an object that follows it. An
+ * untitled document has no file, and its last text is all there is of it.
+ */
+async function sourceDocument(): Promise<vscode.TextDocument | undefined> {
+  const doc = currentDoc;
+  if (!doc?.isClosed || doc.isUntitled) return doc;
+  const reopened = await vscode.workspace.openTextDocument(doc.uri);
+  // The preview can have moved to another document while this one was read.
+  if (currentDoc === doc) currentDoc = reopened;
+  return currentDoc;
+}
+
 export function activate(context: vscode.ExtensionContext) {
   // Created before anything can fail and before any command can run. The
   // channel has to be in the Output dropdown while the extension is healthy,
@@ -186,7 +244,7 @@ export function activate(context: vscode.ExtensionContext) {
       vscode.window.showInformationMessage('Open a Markdown file first.');
       return;
     }
-    currentDoc = editor.document;
+    track(context, editor.document);
 
     if (currentPanel) {
       currentPanel.reveal(column);
@@ -206,7 +264,7 @@ export function activate(context: vscode.ExtensionContext) {
           // `form-action 'none'` as well; this is the mechanism that stops the
           // form being interactive at all.
           enableForms: false,
-          localResourceRoots: resourceRoots(context, currentDoc),
+          localResourceRoots: resourceRoots(context, editor.document),
           retainContextWhenHidden: true,
         }
       );
@@ -214,6 +272,8 @@ export function activate(context: vscode.ExtensionContext) {
       currentPanel.onDidDispose(() => {
         currentPanel = undefined;
         rendered = undefined;
+        sourceWatcher?.dispose();
+        sourceWatcher = undefined;
         cancelScheduledRender();
         log.info('preview closed');
       });
@@ -235,13 +295,20 @@ export function activate(context: vscode.ExtensionContext) {
         if (!isWebviewToHost(message)) return;
         const doc = currentDoc;
         if (!doc) return;
+        // From a page that has been replaced since. What it asks for is about
+        // the document that page was showing, and the preview has moved on.
+        if ('page' in message && message.page !== rendered?.page) return;
         // A switch with no default, so switch-exhaustiveness-check — the rule
         // this boundary exists to give work to — fails the build when a variant
         // is added here and not handled. An if/else would compile: the else
         // branch would just quietly become "everything that is not toggleTask".
         switch (message.type) {
           case 'toggleTask':
-            toggleTaskAt(doc, message.line, message.checked);
+            toggleTask(context, message.line, message.checked).catch((err: unknown) => {
+              log.error(`failed to change a task in ${oneLine(path.basename(doc.fileName))}`, err);
+              // The box on the page changed when it was clicked. The file did not.
+              renderIntoPanel(context);
+            });
             return;
           case 'openLink':
             // Not `void openLink(...)`: that discards rejections, and openLink
@@ -260,7 +327,7 @@ export function activate(context: vscode.ExtensionContext) {
       });
 
       maybeShowWidthTip(context);
-      log.info(`preview opened · tracking ${oneLine(path.basename(currentDoc.fileName))}`);
+      log.info(`preview opened · tracking ${oneLine(path.basename(editor.document.fileName))}`);
     }
 
     renderIfStale(context);
@@ -312,8 +379,7 @@ export function activate(context: vscode.ExtensionContext) {
     // again, like one that missed an edit.
     vscode.window.onDidChangeActiveTextEditor((editor) => {
       if (currentPanel && editor && editor.document.languageId === 'markdown') {
-        currentDoc = editor.document;
-        currentPanel.title = path.basename(currentDoc.fileName);
+        track(context, editor.document);
         cancelScheduledRender();
         if (currentPanel.visible) renderIfStale(context);
       }
@@ -509,15 +575,55 @@ function maybeShowWidthTip(context: vscode.ExtensionContext): void {
     });
 }
 
-function toggleTaskAt(doc: vscode.TextDocument, lineIndex: number, checked: boolean): void {
-  if (lineIndex < 0 || lineIndex >= doc.lineCount) return;
-  const startCol = taskMarkerColumn(doc.lineAt(lineIndex).text);
-  if (startCol === undefined) return; // source drifted since render (user kept typing) — just skip, next render will resync
+/**
+ * Ticks or unticks one task in the source.
+ *
+ * `line` is a place in the text the page was built from, so it is only used
+ * where that text is still what the document says: everything down to the end of
+ * the line has to be the same. A document that has changed above the box moved
+ * it, and finding some other box on that line is how the wrong text got edited
+ * (#73). Then nothing is changed, and the page is drawn again from the document
+ * as it is, which also takes back the tick it drew when it was clicked.
+ */
+async function toggleTask(context: vscode.ExtensionContext, line: number, checked: boolean): Promise<void> {
+  const shown = rendered;
+  const doc = await sourceDocument();
+  if (!shown || !doc) return;
 
-  const range = new vscode.Range(lineIndex, startCol, lineIndex, startCol + 3);
+  const start = taskOffset(doc, line, shown.source);
+  // An untitled document that was closed has nowhere left to be edited.
+  if (start === undefined || doc.isClosed) {
+    renderIntoPanel(context);
+    return;
+  }
+
+  const box = checked ? '[x]' : '[ ]';
   const edit = new vscode.WorkspaceEdit();
-  edit.replace(doc.uri, range, checked ? '[x]' : '[ ]');
-  vscode.workspace.applyEdit(edit);
+  edit.replace(doc.uri, new vscode.Range(doc.positionAt(start), doc.positionAt(start + box.length)), box);
+  if (!(await vscode.workspace.applyEdit(edit))) {
+    renderIntoPanel(context);
+    return;
+  }
+  // The page drew the tick itself, so it is already the page this text makes.
+  // Saying so is what saves rebuilding it for every box a reader ticks.
+  const source = shown.source.slice(0, start) + box + shown.source.slice(start + box.length);
+  if (rendered === shown && doc.getText() === source) rendered = { ...shown, source };
+}
+
+/**
+ * Where a task's box starts in the document, given the text its line was counted
+ * in, or `undefined` when that is no longer the text up to there.
+ */
+function taskOffset(doc: vscode.TextDocument, line: number, source: string): number | undefined {
+  if (!Number.isInteger(line) || line < 0 || line >= doc.lineCount) return undefined;
+  const { text, range } = doc.lineAt(line);
+  const column = taskMarkerColumn(text);
+  if (column === undefined) return undefined;
+  const before = doc.getText(new vscode.Range(new vscode.Position(0, 0), range.end));
+  if (!source.startsWith(before) || !/^(?:\r?\n|$)/.test(source.slice(before.length, before.length + 2))) {
+    return undefined;
+  }
+  return doc.offsetAt(range.start) + column;
 }
 
 /**
@@ -587,6 +693,16 @@ async function openLink(href: string, doc: vscode.TextDocument): Promise<void> {
  */
 function renderIfStale(context: vscode.ExtensionContext): void {
   if (!currentDoc) return;
+  if (currentDoc.isClosed && !currentDoc.isUntitled) {
+    const name = oneLine(path.basename(currentDoc.fileName));
+    sourceDocument().then(
+      () => { renderIfStale(context); },
+      // The file is gone, or cannot be read just now. The page keeps what it
+      // has, which is more use to a reader than an error in its place.
+      (err: unknown) => { log.warn(`cannot read ${name}, so the preview keeps the text it had`, err); }
+    );
+    return;
+  }
   const upToDate =
     rendered !== undefined &&
     rendered.uri === currentDoc.uri.toString() &&
@@ -634,7 +750,14 @@ function renderIntoPanel(context: vscode.ExtensionContext) {
   // Before the render rather than after it, so that a document which cannot be
   // rendered counts as shown too: its error page is what this source produces,
   // and rebuilding it on every change of focus would produce it again.
-  rendered = { uri: docKey, source, remoteImages: getRemoteImages(), typographer: getTypographer() };
+  lastPage += 1;
+  rendered = {
+    page: lastPage,
+    uri: docKey,
+    source,
+    remoteImages: getRemoteImages(),
+    typographer: getTypographer(),
+  };
   let result;
   try {
     result = renderMarkdown(source, {
@@ -668,6 +791,7 @@ function renderIntoPanel(context: vscode.ExtensionContext) {
     remoteImages: rendered.remoteImages,
     contentWidth: getContentWidth(),
     animation: getAnimation(),
+    page: rendered.page,
     document: docKey,
     bodyHtml: html,
     headings,

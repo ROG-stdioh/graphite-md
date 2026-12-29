@@ -90,6 +90,7 @@ async function main(): Promise<void> {
       remoteImages: false,
       contentWidth: 60,
       animation: true,
+      page: 1,
       document: 'file:///doc.md',
       bodyHtml: '<p>body</p>',
       headings: [],

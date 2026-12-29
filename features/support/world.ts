@@ -72,6 +72,7 @@ const PAGE_STAND_IN = {
   toWebviewUri: (absPath: string): string =>
     `https://webview.test/${path.relative(path.join(root, 'media'), absPath).split(path.sep).join('/')}`,
   cspSource: 'https://webview.test',
+  page: 1,
   document: 'file:///doc.md',
   contentWidth: 60,
   headings: [],

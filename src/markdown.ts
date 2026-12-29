@@ -662,10 +662,18 @@ md.renderer.rules.html_inline = (tokens, idx, _options, env: RenderEnv) =>
 // markdown-it has no built-in task list support, and existing plugins don't
 // give us the source line number we need for click-to-toggle edits, so this
 // is a small self-contained pass over the token stream instead of a plugin.
+//
+// A task is GitHub's task: a list item whose first block is a paragraph that
+// starts with the marker. `[ ]` opening a table cell, a heading or an ordinary
+// paragraph is text. It used to be drawn as a box as well, and took its line
+// from the nearest list item above it, so ticking a cell in a table changed
+// somebody else's to-do (#73).
 function applyTaskLists(tokens: Token[]): void {
-  for (let i = 0; i < tokens.length; i++) {
+  for (let i = 2; i < tokens.length; i++) {
     const t = at(tokens, i, 'a token');
     if (t.type !== 'inline' || !t.children || !t.children.length) continue;
+    const item = at(tokens, i - 2, 'a token');
+    if (at(tokens, i - 1, 'a token').type !== 'paragraph_open' || item.type !== 'list_item_open') continue;
     const first = at(t.children, 0, 'the first child of an inline token');
     if (first.type !== 'text') continue;
 
@@ -680,16 +688,10 @@ function applyTaskLists(tokens: Token[]): void {
     const checked = /x/i.test(box);
     first.content = first.content.slice(marker.length);
 
-    // walk back to the enclosing list item for its class + source line
-    let line: number | undefined;
-    for (let j = i - 1; j >= 0; j--) {
-      const prev = at(tokens, j, 'a token');
-      if (prev.type === 'list_item_open') {
-        prev.attrJoin('class', 'task-list-item');
-        if (prev.map) line = prev.map[0];
-        break;
-      }
-    }
+    item.attrJoin('class', 'task-list-item');
+    // The paragraph's line rather than the item's. They differ when the text
+    // starts on the line after the bullet, and the box is where the text is.
+    const line = t.map?.[0];
 
     // A cast, deliberately, not `new Token('html_inline', '', 0)`. The
     // constructor would fill in level/nesting/attrs/map/hidden, and this

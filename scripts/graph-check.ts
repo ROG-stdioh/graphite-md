@@ -297,6 +297,9 @@ interface Harness {
 /** The document every harness shows unless a test names another. */
 const DOC = 'file:///doc.md';
 
+/** The number the host gave the page, which its messages have to carry back. */
+const PAGE = 7;
+
 /** Webview state holding what a reader arranged in one document, as the page stores it. */
 function stateFor(arrangement: Record<string, unknown>, document = DOC): Record<string, unknown> {
   return { documents: { [document]: arrangement } };
@@ -477,11 +480,13 @@ function run(
     // of the harness not having a mermaid.
     mermaid: opts.mermaid,
     __PREVIEW_DATA__: {
+      page: PAGE,
       document: opts.document ?? DOC,
       headings: tree,
       tables: opts.tables ?? tablesTree,
       diagrams: opts.diagrams ?? diagramsTree,
     } as {
+      page: number;
       document: string;
       headings: StubTocNode[];
       tables: StubTocNode[];
@@ -771,6 +776,7 @@ const msg = (i: number): Record<string, unknown> => postedSince(cl, clLoad)[i] ?
 const box = sendCheckbox(cl, 12, false);
 check('checking a box posts toggleTask', msg(0).type === 'toggleTask' && msg(0).line === 12 && msg(0).checked === true);
 check('toggleTask line is a number, not the dataset string', typeof msg(0).line === 'number');
+check('...and it says which page the line is a line of', msg(0).page === PAGE);
 check('checking a box flips it optimistically', box.classList.contains('checked'));
 check('exactly one message per click', postedSince(cl, clLoad).length === 1);
 
@@ -798,7 +804,8 @@ const linkEv = fireClickOn(lk, makeLink('setup.md'));
 // rather than two index reads the checker has to relate to each other.
 const [linkMsg] = postedSince(lk, lkLoad);
 check('a relative link is handed to the host',
-  postedSince(lk, lkLoad).length === 1 && linkMsg?.type === 'openLink' && linkMsg.href === 'setup.md');
+  postedSince(lk, lkLoad).length === 1 && linkMsg?.type === 'openLink' && linkMsg.href === 'setup.md'
+  && linkMsg.page === PAGE);
 check('a relative link click is intercepted', linkEv.prevented);
 // The bug this replaced: VS Code opened the URI from its own handler at the
 // same time as the host did, so one click on an external link opened two tabs.
@@ -1367,9 +1374,11 @@ check('every message the webview sends passes the host guard', sent.every((m) =>
 // A guard that says yes to everything would pass the check above, so it has to
 // be shown saying no.
 check('the host guard rejects a toggleTask with no checked flag',
-  !isWebviewToHost({ type: 'toggleTask', line: 5 }));
+  !isWebviewToHost({ type: 'toggleTask', page: PAGE, line: 5 }));
+check('the host guard rejects a toggleTask that does not say which page it is from',
+  !isWebviewToHost({ type: 'toggleTask', line: 5, checked: true }));
 check('the host guard rejects a toggleTask with a string line',
-  !isWebviewToHost({ type: 'toggleTask', line: '5', checked: true }));
+  !isWebviewToHost({ type: 'toggleTask', page: PAGE, line: '5', checked: true }));
 check('the host guard rejects a log with a level it cannot route',
   !isWebviewToHost({ type: 'log', level: 'verbose', message: 'hi' }));
 check('the host guard rejects a log with no message',
@@ -1428,6 +1437,7 @@ const page = buildWebviewHtml({
   remoteImages: false,
   contentWidth: 60,
   animation: true,
+  page: PAGE,
   document: DOC,
   bodyHtml: '<p>body</p>',
   headings: [],

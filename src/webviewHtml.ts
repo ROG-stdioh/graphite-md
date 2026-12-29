@@ -25,7 +25,8 @@ export interface WebviewHtmlOptions {
   contentWidth: number;
   /** Whether the `graphiteMd.animation` setting is on — see the body below. */
   animation: boolean;
-  /** The document's URI, as text — see PreviewData. */
+  /** The page's number and the document's URI, as text — see PreviewData. */
+  page: number;
   document: string;
   bodyHtml: string;
   headings: TocNode[];
@@ -91,6 +92,7 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
   ].join('; ');
 
   const initialData: PreviewData = {
+    page: options.page,
     document: options.document,
     headings: options.headings,
     tables: options.tables,

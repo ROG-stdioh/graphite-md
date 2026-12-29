@@ -5,24 +5,25 @@
 // host guard were all covered, and only this was not.
 //
 // The line is matched as it is *written*, not as it renders, so everything
-// markdown allows ahead of the bullet belongs to the prefix: indentation, and
-// the `>` markers of every enclosing blockquote. A checklist inside a
-// blockquote renders and behaves like any other; only the pattern below was
-// standing in its way.
+// Markdown allows ahead of the box belongs to the prefix: indentation, the `>`
+// of every enclosing blockquote, and the marker of every list item that starts
+// on the line, bulleted or numbered. The renderer draws a box for all of those,
+// and a box this cannot find is one that ticks on the page and never in the
+// file.
 
 /**
- * The column at which a task item's `[ ]` / `[x]` marker starts, or `undefined`
- * if this line is not a task item.
+ * The column at which a task's `[ ]` / `[x]` starts, or `undefined` when the
+ * line has none where a task's would be.
  *
- * The whole prefix is returned rather than just the bullet offset because the
- * caller replaces exactly the three characters of the marker: an index that
- * landed anywhere else would rewrite the bullet or the quote instead of the
- * box.
+ * It says where the box is and not that there is one. `[ ]` opening an ordinary
+ * paragraph is found as well, because the bullet a task belongs to can be on the
+ * line above. Which lines are tasks is the renderer's answer.
+ *
+ * The whole prefix is matched because the caller replaces exactly the three
+ * characters of the marker: a column that landed anywhere else would rewrite
+ * the bullet or the quote instead of the box.
  */
 export function taskMarkerColumn(lineText: string): number | undefined {
-  const match = lineText.match(/^((?:\s*>\s*)*\s*[-*+]\s+)\[[ xX]\]/);
-  if (!match) return undefined;
-
-  const [, prefix] = match;
-  return prefix === undefined ? undefined : prefix.length;
+  const match = lineText.match(/^((?:\s*(?:>|(?:[-*+]|\d{1,9}[.)])(?=\s)))*\s*)\[[ xX]\]/);
+  return match?.[1]?.length;
 }

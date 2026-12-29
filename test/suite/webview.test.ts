@@ -424,6 +424,38 @@ function sizeFrame(id: string, w: number, h: number): string {
   })()`;
 }
 
+/** An expression that clicks one of the document's checkboxes, counted from the top. */
+function clickTask(index: number): string {
+  return `(() => { document.querySelectorAll('#contentInner .task-checkbox')[${index}].click(); })()`;
+}
+
+/**
+ * A document that is on the preview's page and in no tab.
+ *
+ * Opened the way a click in the explorer opens one, and not with
+ * `openTextDocument`: that keeps the document open in this extension host for
+ * minutes after its tab has gone, and a closed document is the whole subject.
+ */
+async function closedFixture(content: string): Promise<vscode.Uri> {
+  await vscode.workspace.fs.createDirectory(FIXTURES);
+  const uri = vscode.Uri.joinPath(FIXTURES, `closed-${counter++}.md`);
+  await vscode.workspace.fs.writeFile(uri, Buffer.from(content, 'utf8'));
+  await vscode.commands.executeCommand('vscode.open', uri, vscode.ViewColumn.One);
+  const opened = (): vscode.TextDocument | undefined =>
+    vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uri.toString());
+  await waitForHost('the document to open', () => vscode.window.activeTextEditor?.document === opened() && opened() !== undefined);
+  await vscode.commands.executeCommand('graphiteMd.openToSide');
+  await waitFor('the preview to open', `document.querySelector('#contentInner') !== null`);
+  await settle();
+
+  const doc = opened();
+  assert.ok(doc, 'the document closed itself before its tab was closed');
+  await vscode.commands.executeCommand('workbench.action.focusFirstEditorGroup');
+  await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+  await waitForHost('the document to close', () => doc.isClosed);
+  return uri;
+}
+
 /** Long enough for a render nobody asked for to have happened: the debounce, and then some. */
 function pause(ms = 400): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -469,6 +501,10 @@ suite('the preview, driven through its own page', () => {
       .flatMap((group) => group.tabs)
       .filter((tab) => tab.input instanceof vscode.TabInputWebview);
     if (open.length > 0) await vscode.window.tabGroups.close(open);
+    // Saved first, because a file with changes in it does not close. It stays
+    // behind as a tab, and the next test that closes its own is handed that one
+    // to preview instead.
+    await vscode.workspace.saveAll(false);
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
   });
 
@@ -531,6 +567,65 @@ suite('the preview, driven through its own page', () => {
     await doc.save();
     const written = await vscode.workspace.fs.readFile(doc.uri);
     assert.ok(written.toString().includes('- [x] a task'), 'the edit never reached the file on disk');
+  });
+
+  // The page draws the tick itself, the moment it is clicked. So the page the
+  // edit would produce is the one already there, and rebuilding it for every box
+  // costs a reader working down a checklist their place in it, or a flash of it.
+  test('ticks a checkbox without rebuilding the page', async () => {
+    const doc = await openFixture(DOCUMENT);
+    await preview(doc);
+    await evaluate(MARK_PAGE);
+
+    await evaluate(clickTask(0));
+    await waitForHost('the first box to reach the document', () => doc.getText().includes('- [x] a task'));
+    await evaluate(clickTask(1));
+    await waitForHost('the second box to reach the document', () => doc.getText().includes('- [ ] a done task'));
+
+    await pause();
+    assert.ok(await evaluate<boolean>(PAGE_IS_MARKED), 'the page was rebuilt to show a tick it had already drawn');
+  });
+
+  // The file is VS Code's to follow while it is open in a tab, and nobody's once
+  // it is not. The preview used to go on showing the text from the moment the
+  // tab was closed — and to use that text's line numbers, against a file that had
+  // moved on, to decide where a tick should go. One click turned "Please" into
+  // "Pl[x]e".
+  test('follows a file whose tab is closed, and ticks the right line of it', async () => {
+    const uri = await closedFixture('- [ ] first\n- [ ] second\n');
+
+    const moved = '# Moved\n\nPlease keep this sentence.\n\nAnd this one.\n\n- [ ] first\n- [ ] second\n';
+    await vscode.workspace.fs.writeFile(uri, Buffer.from(moved, 'utf8'));
+    await waitFor('the change on disk to reach the page', `document.querySelector('.doc-title')?.textContent === 'Moved'`);
+    await settle();
+
+    await evaluate(clickTask(1));
+    const text = (): string => vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString())?.getText() ?? '';
+    await waitForHost('the tick to reach the document', () => text() !== moved && text() !== '');
+    assert.strictEqual(text(), moved.replace('- [ ] second', '- [x] second'));
+  });
+
+  // The page and the document can disagree for as long as it takes to hear about
+  // a change, and a click does not wait. Made to happen here by changing the text
+  // in the same breath as the click, which lands inside the debounce every time.
+  test('leaves the document alone when the box has moved since the page was drawn', async () => {
+    const doc = await openFixture('- [ ] first\n- [ ] second\n');
+    await preview(doc);
+
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(doc.uri, new vscode.Position(0, 0), '- [ ] put on top\n');
+    await vscode.workspace.applyEdit(edit);
+    const before = doc.getText();
+    await evaluate(clickTask(0));
+
+    await waitFor('the page to catch up', `document.querySelectorAll('.task-checkbox').length === 3`);
+    await settle();
+    assert.strictEqual(doc.getText(), before, 'a click changed a line it was not made on');
+    assert.strictEqual(
+      await evaluate<number>(countOf('.task-checkbox.checked')),
+      0,
+      'the page kept a tick that is not in the document'
+    );
   });
 
   test('draws the callout halftone, which is only drawn where there is a layout', async () => {
