@@ -303,8 +303,12 @@ body[data-anim="smooth"] .toc-pane-wrap .toc-pane{ width: 300px; }
    go away with its colour: the pane would keep a one-pixel box and the reading
    column would end a pixel short of the window for as long as the outline was
    folded. */
-body[data-anim="smooth"] .toc-pane-wrap.collapsed{ width: 0; border-left-width: 0; border-left-color: transparent; }
-body[data-anim="instant"] .toc-pane-wrap.collapsed{ display: none; }
+body[data-anim="smooth"] .toc-pane-wrap.collapsed,
+.outline-collapsed body[data-anim="smooth"] .toc-pane-wrap{ width: 0; border-left-width: 0; border-left-color: transparent; }
+/* `.outline-collapsed` is the same fold, put on the root by the inline script in
+   src/webviewHtml.ts for a page that starts folded. */
+body[data-anim="instant"] .toc-pane-wrap.collapsed,
+.outline-collapsed body[data-anim="instant"] .toc-pane-wrap{ display: none; }
 .toc-pane{ padding: 22px 14px; }
 .toc-pane .pane-label{ font-size: 10.5px; color: var(--muted); font-weight: 600; margin-bottom: 12px; padding-left: 4px; }
 

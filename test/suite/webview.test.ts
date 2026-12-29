@@ -342,8 +342,11 @@ async function waitForHost(what: string, probe: () => boolean, timeoutMs = 15_00
  * still open, so one test sees the page show itself because the frame was given a
  * size and the other because the page had finished loading — which are the two
  * ways out of the guard, told apart by construction rather than by timing.
+ *
+ * `state` is what the page before this one stored, for a test about a page that
+ * has something to put back.
  */
-function pageInFrame(id: string, finish: boolean, size = { w: 300, h: 150 }): string {
+function pageInFrame(id: string, finish: boolean, size = { w: 300, h: 150 }, state: unknown = null): string {
   return `(() => {
     const frame = document.createElement('iframe');
     frame.id = ${JSON.stringify(id)};
@@ -356,7 +359,7 @@ function pageInFrame(id: string, finish: boolean, size = { w: 300, h: 150 }): st
     // global by VS Code; a frame inside one is not, and the copy runs in a frame.
     child.defaultView.acquireVsCodeApi = () => ({
       postMessage() {},
-      getState() { return undefined; },
+      getState() { return ${JSON.stringify(state)}; },
       setState() {},
     });
     // The stylesheet is copied in rather than linked, because the link cannot work
@@ -702,6 +705,23 @@ suite('the preview, driven through its own page', () => {
       'document.querySelector("#contentInner").textContent.includes("added after the fold")'
     );
     assert.strictEqual(await evaluate<boolean>(FOLDED), true, 'the fold was lost when the page was rebuilt');
+  });
+
+  // Surviving is not enough if the reader sees it being done. The fold used to be
+  // put back by a script that had measured the page first, so every new page was
+  // laid out with the pane open and then slid it shut. Asked here of a page whose
+  // own script has not run, which is the page a reader could be shown.
+  test('starts folded when the page before it was, rather than folding itself', async () => {
+    await preview(await openFixture(DOCUMENT));
+    const paneWidth = `document.getElementById('copy').contentDocument.querySelector('#tocPaneWrap').getBoundingClientRect().width`;
+
+    await evaluate(pageInFrame('copy', false, { w: 800, h: 600 }));
+    const open = await evaluate<number>(paneWidth);
+    assert.ok(open > 0, 'the pane has no width to begin with, so a folded one would look the same');
+    await evaluate('document.getElementById("copy").remove()');
+
+    await evaluate(pageInFrame('copy', false, { w: 800, h: 600 }, { outlineCollapsed: true }));
+    assert.strictEqual(await evaluate<number>(paneWidth), 0, 'the page was laid out with the outline open');
   });
 
   // The corner is shared, and the two things in it are drawn by different parts

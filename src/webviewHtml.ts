@@ -140,10 +140,21 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
   // and this listener comes ahead of VS Code's because this script runs while
   // the page is still being written.
   //
+  // And it folds the outline away, for a reader who had it folded on the page
+  // before this one. preview.js draws the fold, but only after it has measured
+  // the page, and by then the pane had been laid out open. So every new page
+  // opened it and slid it shut again (#72). A class on the root is there before
+  // the pane is. preview.js takes over from it, and needs the same API object to
+  // do so, because VS Code hands that out once per page.
+  //
   // Inline rather than a file in media/, and it has to stay that way: a script
   // with a `src` is fetched, and a fetched script could miss a size.
   const bootGuard = `(function () {
   var root = document.documentElement;
+  var api = window.graphiteApi = acquireVsCodeApi();
+  var state = api.getState();
+  if (state && state.outlineCollapsed === true) root.classList.add('outline-collapsed');
+
   var seen = false, shown = false, left = 0;
   function letGo() { root.classList.add('sized'); }
   function tick() {

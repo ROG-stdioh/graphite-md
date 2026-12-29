@@ -29,6 +29,12 @@ interface MermaidApi {
 }
 
 interface Window {
+  /**
+   * The object `acquireVsCodeApi` returned to the inline script in the page's
+   * head, which gets there first and may only be the one caller. Absent where
+   * that script did not run, which is under the check scripts.
+   */
+  graphiteApi?: VsCodeApi;
   /** Injected by the host's HTML template, ahead of this bundle. */
   __PREVIEW_DATA__?: unknown;
   /**

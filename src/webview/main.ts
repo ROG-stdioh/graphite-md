@@ -24,7 +24,7 @@ import { oneLine } from '../logger';
 // can recover it. mermaid is not in it: its script comes after this one.
 mark('page → script');
 
-const vscode = acquireVsCodeApi();
+const vscode = window.graphiteApi ?? acquireVsCodeApi();
 
 // The host injects this as a JSON literal; from here it is a value that arrived
 // from outside, so it is narrowed rather than trusted. A node missing its label
@@ -949,11 +949,12 @@ outlineToggle.addEventListener('click', () => {
   setOutlineCollapsed(!outlineCollapsed);
 });
 
-// Applied here at load rather than from inside the init frame. This page is a
-// script at the end of the body, so nothing has painted yet; a fold put back a
-// frame later would show the reader the pane that their last look at this
-// document had closed.
+// The inline script in the head folded the pane already, through a class on the
+// root, so that no page is ever laid out with it open. This is the same fold by
+// the pane's own class, with the button and the keyboard told about it. The two
+// change hands in one step, which leaves the browser nothing to animate.
 applyOutlineCollapsed(outlineCollapsed);
+document.documentElement.classList.remove('outline-collapsed');
 
 // ================= scroll-spy (content headings only, suppressed while navLock is true) =================
 // Every heading in the document, in document order, collected once. The ones
