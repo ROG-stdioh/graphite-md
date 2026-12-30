@@ -344,6 +344,16 @@ export function activate(context: vscode.ExtensionContext) {
       currentPanel.webview.postMessage(message);
     }),
 
+    vscode.commands.registerCommand('graphiteMd.refresh', () => {
+      if (!currentPanel) {
+        log.debug('refresh: no preview is open');
+        return;
+      }
+      refreshPreview(context).catch((err: unknown) => {
+        log.error('failed to refresh the preview', err);
+      });
+    }),
+
     // The way in for a user who has not discovered the Output dropdown, or who
     // has it scrolled to some other channel. Deliberately outside the two
     // `editorLangId == markdown` restrictions above: whatever has gone wrong may
@@ -740,6 +750,21 @@ function renderIfStale(context: vscode.ExtensionContext): void {
     rendered.remoteImages === getRemoteImages() &&
     rendered.typographer === getTypographer();
   if (!upToDate) renderIntoPanel(context);
+}
+
+/**
+ * Builds the page again because the reader asked, changed or not: for a page
+ * that looks wrong in a way a reload would settle (#43).
+ */
+async function refreshPreview(context: vscode.ExtensionContext): Promise<void> {
+  cancelScheduledRender();
+  try {
+    await sourceDocument();
+  } catch (err) {
+    const name = oneLine(path.basename(currentDoc?.fileName ?? ''));
+    log.warn(`cannot read ${name}, so the preview is built from the text it had`, err);
+  }
+  renderIntoPanel(context);
 }
 
 function renderIntoPanel(context: vscode.ExtensionContext) {

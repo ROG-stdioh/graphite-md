@@ -1052,6 +1052,22 @@ suite('the preview, driven through its own page', () => {
     await shows(other);
   });
 
+  // Nothing has changed, so the preview would not rebuild itself. A reader asks
+  // for it when the page looks wrong, and wants to be where they were in it (#43).
+  test('rebuilds the page when asked to, and keeps the reader their place', async () => {
+    await preview(await openFixture(LONG_DOCUMENT));
+    await evaluate(scrollTo(2500));
+    // The page notes its place a frame after a scroll.
+    await pause();
+    await evaluate(MARK_PAGE);
+
+    await vscode.commands.executeCommand('graphiteMd.refresh');
+
+    await waitFor('the page to be rebuilt', `!(${PAGE_IS_MARKED}) && document.getElementById('contentPane') !== null`);
+    await settle();
+    assert.strictEqual(await evaluate<number>(SCROLL_TOP), 2500, 'the reader was moved');
+  });
+
   test('comes back to its tab the way it was left', async () => {
     const doc = await openFixture(LONG_DOCUMENT);
     const code = await vscode.workspace.openTextDocument({ language: 'plaintext', content: 'something else' });

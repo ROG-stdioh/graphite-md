@@ -98,7 +98,9 @@ highlight.js, tinted to match the graphite theme.
 2. Run **graphite.md: Open Preview to the Side** from the Command Palette, or
    press `Alt+M S` (`Ctrl+M S` on a Mac). `Alt+M P` opens the preview in the
    current editor group instead, and `Alt+M O` folds the outline pane away.
-3. The preview updates live as you type.
+3. The preview updates live as you type. If the page ever looks wrong,
+   **graphite.md: Refresh Preview**, also a button in the preview's title bar,
+   builds it again.
 
 If the preview ever misbehaves, the **graphite.md** output channel is where to
 look — run **graphite.md: Show Output** from the Command Palette, or pick it
