@@ -338,7 +338,12 @@ interface Arrangement {
   details: [string, boolean][];
   /** How tall each diagram came out, by id — see `holdDiagramSpace`. */
   diagrams: [string, number][];
+  /** How big each picture came out, by name — see `holdPictureSpace`. */
+  pictures: [string, Size][];
 }
+
+/** A width and a height, in CSS pixels. */
+type Size = [number, number];
 
 interface SavedState {
   outlineCollapsed: boolean;
@@ -384,16 +389,17 @@ let openView = restored.view;
 
 const arrangedDetails = new Map(restored.arrangement.details);
 const diagramHeights = new Map(restored.arrangement.diagrams);
+const pictureSizes = new Map(restored.arrangement.pictures);
 
 /**
  * Whether the reader has moved the page themselves since it loaded.
  *
  * Until they do, the page is on its way back to where they left it, and it may
- * not be able to get there at once: a document whose diagrams are not drawn yet
- * is shorter than it will be, so the first attempt stops short.
+ * not be able to get there at once: a document whose diagrams are not drawn yet,
+ * or whose pictures have not arrived, is not as tall as it will be.
  */
 let readerMoved = false;
-for (const type of ['wheel', 'keydown', 'mousedown']) {
+for (const type of ['wheel', 'keydown', 'pointerdown']) {
   window.addEventListener(type, () => {
     readerMoved = true;
   }, { passive: true, capture: true });
@@ -417,6 +423,8 @@ function persistState(): void {
     collapsed: [...collapsedBodies],
     details: [...arrangedDetails],
     diagrams: [...diagramHeights],
+    // Less the ones the document has dropped.
+    pictures: [...pictureSizes].filter(([name]) => pictures.has(name)),
   };
   vscode.setState({
     outlineCollapsed,
@@ -430,12 +438,24 @@ function recordOf(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
 }
 
-/** The `[name, value]` pairs in a stored list whose value is of the type asked for. */
-function pairsOf<T extends boolean | number>(value: unknown, type: 'boolean' | 'number'): [string, T][] {
+/** The `[name, value]` pairs in a stored list whose value is of the kind asked for. */
+function pairsOf<T>(value: unknown, isKind: (value: unknown) => value is T): [string, T][] {
   if (!Array.isArray(value)) return [];
   return value.filter(
-    (pair): pair is [string, T] => Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === type
+    (pair): pair is [string, T] => Array.isArray(pair) && typeof pair[0] === 'string' && isKind(pair[1])
   );
+}
+
+function isBoolean(value: unknown): value is boolean {
+  return typeof value === 'boolean';
+}
+
+function isNumber(value: unknown): value is number {
+  return typeof value === 'number';
+}
+
+function isSize(value: unknown): value is Size {
+  return Array.isArray(value) && value.length === 2 && value.every(isNumber);
 }
 
 /**
@@ -463,13 +483,29 @@ function readState(raw: unknown): SavedState {
       collapsed: Array.isArray(own.collapsed)
         ? own.collapsed.filter((id): id is string => typeof id === 'string')
         : [],
-      details: pairsOf<boolean>(own.details, 'boolean'),
-      diagrams: pairsOf<number>(own.diagrams, 'number'),
+      details: pairsOf(own.details, isBoolean),
+      diagrams: pairsOf(own.diagrams, isNumber),
+      pictures: pairsOf(own.pictures, isSize),
     },
     others: Object.entries(documents)
       .filter(([key]) => key !== previewData.document)
       .slice(1 - REMEMBERED_DOCUMENTS),
   };
+}
+
+/**
+ * Elements by a name that survives a re-render, which none of the elements do.
+ * Where several have the same name, the later ones get a number after it.
+ */
+function byName<T extends Element>(elements: Iterable<T>, nameOf: (el: T) => string): Map<string, T> {
+  const named = new Map<string, T>();
+  for (const el of elements) {
+    const base = nameOf(el);
+    let name = base;
+    for (let n = 1; named.has(name); n++) name = `${base} ${n}`;
+    named.set(name, el);
+  }
+  return named;
 }
 
 const doneGraphs = span('buildGraph ×3');
@@ -642,18 +678,16 @@ function restoreCollapsed(): void {
  *
  * They fold like a section does and are lost to a re-render the same way, so
  * without this an edit inside an open one shut it under the author at every
- * pause. They carry no id, so each is named by its summary, and numbered when
- * two say the same thing.
+ * pause. They carry no id, so each is named by its summary.
  */
-const detailsByName = new Map<string, HTMLDetailsElement>();
-document.querySelectorAll<HTMLDetailsElement>('#contentInner details').forEach((el) => {
-  const title = el.querySelector('summary')?.textContent.trim() ?? '';
-  let name = title;
-  for (let n = 1; detailsByName.has(name); n++) name = `${title} ${n}`;
-  detailsByName.set(name, el);
+const detailsByName = byName(
+  document.querySelectorAll<HTMLDetailsElement>('#contentInner details'),
+  (el) => el.querySelector('summary')?.textContent.trim() ?? ''
+);
+for (const [name, el] of detailsByName) {
   const open = arrangedDetails.get(name);
   if (open !== undefined) el.open = open;
-});
+}
 
 // `toggle` does not bubble, so it is caught on the way down.
 document.addEventListener('toggle', (e) => {
@@ -1310,21 +1344,87 @@ function describeError(err: unknown): string {
 
 // The page has two halves to finish: the init frame, and mermaid's own
 // asynchronous and much slower pass. Either can finish first, and nothing about
-// the page's height is final until both have.
+// the page's height is final until both have, and every picture has arrived.
 let mermaidDone = false;
 let initDone = false;
 
+/** Puts the reader back where they were, as near as the page can get to it yet. */
+function place(): void {
+  restoreScroll();
+  if (!mermaidDone || !initDone || awaited.size > 0) return;
+  settled = true;
+  // The sizes are new, and a reader who never scrolls would leave them unsaved.
+  if (diagramBoxes.length > 0 || pictures.size > 0) persistState();
+}
+
 function settle(): void {
   if (!mermaidDone || !initDone) return;
-  restoreScroll();
-  settled = true;
-  // The heights are new, and a reader who never scrolls would leave them unsaved.
-  if (diagramBoxes.length > 0) persistState();
+  place();
   if (!profiling) return;
   report(
     `preview load · ${previewData.headings.length} headings, ${previewData.tables.length} tables, ${previewData.diagrams.length} diagrams`
   );
 }
+
+// ================= pictures =================
+const pictures = byName(document.querySelectorAll<HTMLImageElement>('#contentInner img'), (img) => img.src);
+
+/** The pictures still on their way, each with the width and height its author wrote on it. */
+const awaited = new Map<EventTarget | null, { width: string; height: string }>();
+
+/**
+ * Leaves room for the pictures until they arrive.
+ *
+ * A picture has no size before then, and every edit sends all of them for
+ * again. The text under one jumped up and came back down, and the browser,
+ * which keeps what is on screen still when something above it grows, kept the
+ * wrong text still: the reader ended up a picture further down after every edit.
+ * The page this one replaced knew how big each came out.
+ */
+function holdPictureSpace(): void {
+  for (const [name, img] of pictures) {
+    // Together with the text around it. Left to itself, the browser draws a
+    // picture whenever it has finished decoding it.
+    img.decoding = 'sync';
+    if (img.complete) continue;
+    const { width, height } = img.style;
+    awaited.set(img, { width, height });
+    const size = pictureSizes.get(name);
+    if (!size) continue;
+    img.style.width = `${size[0]}px`;
+    img.style.height = `${size[1]}px`;
+  }
+}
+
+let measuring = false;
+
+/** Lets a picture be the size it is, and remembers it for the next page. */
+function onPictureArrived({ target }: Event): void {
+  const own = awaited.get(target);
+  if (!own) return;
+  awaited.delete(target);
+  Object.assign((target as HTMLImageElement).style, own);
+  // Once a frame, since a page of pictures arrives all at once, and in the frame
+  // that draws them, so that nobody sees the page before it is put right.
+  if (measuring) return;
+  measuring = true;
+  requestAnimationFrame(() => {
+    measuring = false;
+    for (const [name, img] of pictures) {
+      const { width, height } = img.getBoundingClientRect();
+      // Nothing in a folded section has a size, and that says nothing about how
+      // big the picture is.
+      if (img.complete && height > 0) pictureSizes.set(name, [width, height]);
+    }
+    place();
+  });
+}
+
+holdPictureSpace();
+// Neither event bubbles, so both are caught on the way down. A picture that
+// cannot be loaded has a size too, the size of its description.
+document.addEventListener('load', onPictureArrived, true);
+document.addEventListener('error', onPictureArrived, true);
 
 // ================= mermaid =================
 const diagramBoxes = Array.from(document.querySelectorAll<HTMLElement>('#contentInner .mermaid'));
@@ -1435,12 +1535,6 @@ requestAnimationFrame(() => {
   doneInit();
   initDone = true;
   settle();
-});
-// A picture has no height until it has loaded, so one above the reader's place
-// moves it. This is the last of them. Not the window's `load`, which the guard in
-// webviewHtml.ts stops once the page is on screen.
-document.addEventListener('readystatechange', () => {
-  if (document.readyState === 'complete') restoreScroll();
 });
 window.addEventListener('resize', () => requestAnimationFrame(() => {
   contentGraph.drawGraph();

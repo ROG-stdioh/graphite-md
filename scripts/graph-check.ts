@@ -103,12 +103,16 @@ interface StubEl {
   querySelector(sel: string): StubEl | null;
   querySelectorAll(sel: string): StubEl[];
   classList: StubClassList;
-  getBoundingClientRect(): { top: number };
+  getBoundingClientRect(): { top: number; width?: number; height?: number };
   closest(sel: string): StubEl | null;
   contains(node: StubEl | null): boolean;
   matches(sel: string): boolean;
   readonly parentElement: StubEl | null;
   open?: boolean;
+  /** What a picture has besides. */
+  src?: string;
+  complete?: boolean;
+  decoding?: string;
   focus(): void;
 }
 
@@ -1284,6 +1288,56 @@ check('...and reading it leaves the last one\'s place alone',
   storedFor(other).scrollTop === 900 && storedFor(other, 'file:///other.md').scrollTop === 40);
 const back = run('', { state: other.state });
 check('going back finds the place it was left at', back.byId.contentPane.scrollTop === 900);
+
+// ---- pictures hold their place until they arrive ----
+// Every edit replaces the page, and so sends for every picture again. Until they
+// are back the page is shorter than it was, and when they come the browser keeps
+// the text on screen still, which is the wrong text by then: the reader ended up
+// a picture further down after every edit.
+const PICTURES = '#contentInner img';
+function makePicture(src: string, complete = false): StubEl {
+  const img = makeEl('img');
+  img.src = src;
+  img.complete = complete;
+  img.style.width = '50%'; // the author's own, which has to come back
+  img.style.height = '';
+  img.getBoundingClientRect = () => ({ top: 0, width: 310, height: 710 });
+  return img;
+}
+function deliver(harness: Harness, img: StubEl): void {
+  img.complete = true;
+  (harness.handlers.load ?? []).forEach((h) => { h({ target: img }); });
+  harness.flushAll();
+}
+/** What the page before this one stored: how far down its reader was, and its pictures. */
+const picturesState = stateFor({ scrollTop: 900, pictures: [['a.png', [300, 700]], ['a.png 1', [30, 70]], ['gone.png', [1, 1]]] });
+
+const late = [makePicture('a.png'), makePicture('a.png'), makePicture('new.png')];
+const pics = run('', { state: picturesState, found: { [PICTURES]: late } });
+const sizes = (): string => late.map((img) => `${String(img.style.width)}/${img.style.height ?? ''}`).join(' ');
+check('a picture on its way is given the room it had on the last page', sizes() === '300px/700px 30px/70px 50%/');
+check('...and so is the reader', pics.byId.contentPane.scrollTop === 900);
+pics.byId.contentPane.scrollTop = 1600; // the browser, holding on to what is on screen
+(pics.byId.contentPane._listeners.scroll ?? []).forEach((fn) => { fn(); });
+pics.flushAll();
+check('a place the page was moved to meanwhile is not saved as the reader\'s', storedFor(pics).scrollTop === 900);
+late.forEach((img) => { deliver(pics, img); });
+check('a picture that has arrived is the size its author gave it', sizes() === '50%/ 50%/ 50%/');
+check('...and the reader is where they were', pics.byId.contentPane.scrollTop === 900);
+check('...and the next page knows the sizes, less those of pictures that are gone',
+  JSON.stringify(storedFor(pics).pictures) === '[["a.png",[310,710]],["a.png 1",[310,710]],["new.png",[310,710]]]');
+
+// Once the reader has moved the page themselves, it is theirs.
+const moving = makePicture('a.png');
+const moved = run('', { state: picturesState, found: { [PICTURES]: [moving] } });
+(moved.winHandlers.wheel ?? []).forEach((fn) => { fn({}); });
+moved.byId.contentPane.scrollTop = 40;
+deliver(moved, moving);
+check('a picture that arrives late does not take the reader back', moved.byId.contentPane.scrollTop === 40);
+
+const here = makePicture('a.png', true);
+run('', { state: picturesState, found: { [PICTURES]: [here] } });
+check('a picture that is there already is left as it is', here.style.width === '50%');
 
 // The store is kept for as long as the panel is open, so a reader who works
 // through a folder would otherwise grow it by a document a file. The one being

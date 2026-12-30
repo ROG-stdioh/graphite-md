@@ -1156,6 +1156,34 @@ suite('the preview, driven through its own page', () => {
     assert.strictEqual(await evaluate<number>(SCROLL_TOP), 3000, 'the reader came back to somebody else\'s place');
   });
 
+  // A picture has no height until it arrives, and all of them arrive again on
+  // every page. The place was put back before they had, and moved when they came.
+  test('keeps a reader below pictures where they were, through an edit', async () => {
+    await vscode.workspace.fs.createDirectory(FIXTURES);
+    await vscode.workspace.fs.writeFile(
+      vscode.Uri.joinPath(FIXTURES, 'tall.svg'),
+      Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="700"><rect width="300" height="700" fill="teal"/></svg>', 'utf8')
+    );
+    const doc = await openFixture(`# ${HEADING}\n\n${'![tall](tall.svg)\n\n'.repeat(3)}## Below\n\n${'Filler.\n\n'.repeat(80)}`);
+    await previewBeside(doc);
+    const arrived = `[...document.images].every((img) => img.complete && img.naturalHeight === 700)`;
+    await waitFor('the pictures to arrive', arrived);
+    const placed = await evaluate<Placement>(scrollToHeading('body-below', 40, 'body-below'));
+    assert.strictEqual(Math.round(placed.anchor), 40, `the heading could not be scrolled into place: ${JSON.stringify(placed)}`);
+    await pause();
+    await evaluate(MARK_PAGE);
+
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(doc.uri, new vscode.Position(doc.lineCount, 0), '\nA line at the end.\n');
+    await vscode.workspace.applyEdit(edit);
+    await waitFor('the edit to reach the page', `!(${PAGE_IS_MARKED}) && ${arrived}`);
+    await pause();
+    const top = await evaluate<number>(
+      `document.getElementById('below').getBoundingClientRect().top - document.getElementById('contentPane').getBoundingClientRect().top`
+    );
+    assert.strictEqual(Math.round(top), 40, 'the pictures moved the reader when they came back');
+  });
+
   // VS Code swaps a new page in when it loads or 200 ms after writing it, and
   // every page shares the one timer. So a page whose load event is still to come
   // when the next one is written cancels the next one's timer, and the next one
