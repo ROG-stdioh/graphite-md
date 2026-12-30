@@ -248,6 +248,7 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
         </div>
       </div>
       <div class="scroll-track"><div class="scroll-thumb"></div></div>
+      <div class="scroll-track sideways"><div class="scroll-thumb"></div></div>
     </div>
 
     <div class="toc-pane-wrap scroll-wrap" id="tocPaneWrap">

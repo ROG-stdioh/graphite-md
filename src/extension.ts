@@ -255,6 +255,8 @@ export function activate(context: vscode.ExtensionContext) {
       currentPanel = vscode.window.createWebviewPanel('graphiteMd', 'graphite.md Preview', column, {
         ...webviewOptions(context, editor.document),
         retainContextWhenHidden: true,
+        // Ctrl+F, the same box VS Code's own Markdown preview has.
+        enableFindWidget: true,
       });
 
       currentPanel.onDidDispose(() => {

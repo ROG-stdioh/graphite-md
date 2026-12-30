@@ -81,11 +81,18 @@ body{
   pointer-events: auto; cursor: pointer;
 }
 .scroll-thumb:hover, .scroll-thumb.dragging{ background: rgba(255,255,255,0.28); width: 8px; left: -1px; }
-.scroll-wrap.scrolling .scroll-thumb, .scroll-wrap:hover .scroll-thumb{ opacity: 1; }
+:is(.scroll-wrap, .side-wrap):is(:hover, .scrolling) > .scroll-track > .scroll-thumb, .scroll-thumb.dragging{ opacity: 1; }
+/* The same bar lying down. Its length and place are the script's, so the ones
+   above, which are the thickness of an upright one, do not reach it. */
+.scroll-track.sideways{ top: auto; bottom: 3px; left: 4px; right: 4px; width: auto; height: 6px; }
+.sideways > .scroll-thumb{ top: 0; height: 100%; transition: opacity .25s ease, background .15s ease, height .15s ease, top .15s ease; }
+.sideways > .scroll-thumb:hover, .sideways > .scroll-thumb.dragging{ height: 8px; top: -1px; }
+/* Clear of the upright one where the two meet. */
+.scroll-wrap > .sideways{ right: 12px; }
 
 /* ---------- Center content ---------- */
 .content-pane-wrap{ flex: 1; min-width:0; }
-.content-pane{ padding: 40px 24px 160px; }
+.content-pane{ padding: 40px 24px 160px; container-type: inline-size; }
 /* The share of the pane the setting gives it, 320px if that is less, and never
    more than the pane has. A word that is wider still, an address or a long name
    in code, is broken rather than cut off. */
@@ -119,7 +126,10 @@ h4.section-head, h5.section-head, h6.section-head{ font-size: 15px; font-weight:
 }
 .section-head .chev.collapsed{ transform: translateY(-50%) rotate(-90deg); }
 .section-head:hover .chev{ color: var(--accent); }
-.section-body.collapsed{ display:none; }
+/* A folded section is `hidden="until-found"`, which Ctrl+F looks into. Unlike one
+   that is not displayed it leaves a box behind, with no height, and the margins
+   on either side of that box would be added up instead of shared. */
+.section-head:has(+ .section-body.collapsed){ margin-bottom: 0; }
 
 .content-pane p{ font-size: 15.5px; line-height: 1.7; color: var(--ink-soft); margin: 12px 0; }
 .content-pane ul, .content-pane ol{ font-size: 15.5px; line-height: 1.7; color: var(--ink-soft); margin: 12px 0; padding-left: 1.4em; }
@@ -196,6 +206,27 @@ h4.section-head, h5.section-head, h6.section-head{ font-size: 15px; font-weight:
 .content-pane table.frontmatter td{ color: var(--ink-soft); }
 .content-pane table.frontmatter ul{ margin: 0; padding-left: 18px; }
 .content-pane table.frontmatter code{ font-size: 12.5px; }
+
+/* The wrap the page puts around whatever scrolls sideways in the text, for a bar
+   to lie over it. It is nothing but a place to measure from, and margins go
+   through it, so the text around it stands where it stood without one. */
+.side-wrap{ position: relative; }
+.table-box, .content-pane pre, .katex-display, .mermaid{ scrollbar-width: none; }
+
+/* A table with more in it than the column has room for takes the free room to the
+   right of the column first, which is half of what the column leaves of the pane,
+   and scrolls when that is not enough. In a list the column starts further in, by
+   some amount this cannot know, and the 24px are for that. A quote and a
+   `<details>` have an edge to stay inside. */
+.table-wrap{ width: fit-content; min-width: 100%; max-width: calc(50% + 50cqw); margin: 16px 0; }
+li .table-wrap{ max-width: calc(50% + 50cqw - 24px); }
+:is(.callout, details) .table-wrap{ max-width: 100%; }
+.table-wrap:has(.frontmatter){ margin: 0 0 20px; }
+.table-box{ overflow: auto hidden; }
+.content-pane .table-box > table{ margin: 0; }
+/* And fades out on the side that has more. `--more` is how much, from the page's
+   script. */
+.table-box.more{ mask-image: linear-gradient(to right, #000 calc(100% - min(var(--more), 48px)), transparent); }
 
 /* math — rendered server-side by KaTeX (see src/markdown.ts), styled here.
    .katex-display is KaTeX's own class for block ($$...$$) math; plain .katex

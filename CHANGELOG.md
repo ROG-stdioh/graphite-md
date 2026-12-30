@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **graphite.md: Refresh Preview**, in the Command Palette and as a button in the
   preview's title bar. It builds the page again and keeps your place, for a page
   that looks wrong. ([#43](https://github.com/ROG-stdioh/graphite-md/issues/43))
+- **Find in the preview.** `Ctrl+F` (`Cmd+F` on a Mac) searches the page, with the
+  same box VS Code's own preview has. A match inside a folded section, or a
+  closed `<details>`, opens it.
+  ([#42](https://github.com/ROG-stdioh/graphite-md/issues/42))
 
 ### Changed
 
@@ -90,9 +94,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   seconds. ([#25](https://github.com/ROG-stdioh/graphite-md/issues/25))
 - **A narrow preview no longer cuts off the text.** Below about 700px the outline
   gives way, down to half its width, and every line wraps at the edge of its
-  pane, also inside a long address or a name in code. Only a table that is too
-  wide still runs past it.
+  pane, also inside a long address or a name in code.
   ([#76](https://github.com/ROG-stdioh/graphite-md/issues/76))
+- **A table that is too wide scrolls by itself.** It ran past the edge of the
+  preview, and nothing showed that there was more. It takes the free room beside
+  the text first, then scrolls, and fades out on the side that has more.
+- **Whatever scrolls sideways has the preview's own scrollbar**: tables, code,
+  math, diagrams, and the page itself. It shows when you point at it.
+- **A diagram in a folded section is drawn properly.** After an edit it came back
+  empty or cut short when the section was opened again.
+- **The scrollbar comes back when a page outgrows its pane**, and stays under the
+  pointer while you drag it.
+  ([#78](https://github.com/ROG-stdioh/graphite-md/issues/78))
+- **A document full of unfinished comments or tags no longer stalls the preview.**
+  With tens of thousands of them, rendering took a second or more and every
+  extension in the window waited. That was markdown-it, which is now 14.5.0.
 
 ## [0.3.0] - 2026-10-05
 
