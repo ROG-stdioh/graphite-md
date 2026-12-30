@@ -468,7 +468,10 @@ md.renderer.rules.table_open = () => `<table class="md-table">`;
 // as a table that already had a name. It is captured rather than merely
 // matched, because replacing an id has to put that whitespace back or the new
 // attribute runs into the one before it.
-const TABLE_TAG = /<table(?=[\s/>])[^>]*>/gi;
+//
+// A comment is matched first, so that the scan steps over it whole: a table in it
+// is not on the page. `<!-->` and `<!--->` are whole comments too.
+const COMMENT_OR_TABLE_TAG = /<!--(?:-?>|[\s\S]*?-->)|<table(?=[\s/>])[^>]*>/gi;
 const TABLE_ID = /(\s)id\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
 
 // The one table in the pane that the document did not write. It is the metadata
@@ -1000,8 +1003,8 @@ export function renderMarkdown(rawSource: string, env: RenderEnv = {}): RenderRe
   // prevent and is strictly worse than an id that moved.
   function collectTables(html: string, sectionLabel: string): string {
     const targets: string[] = [];
-    const scanned = html.replace(TABLE_TAG, (tag) => {
-      if (FRONT_MATTER_TABLE.test(tag)) return tag;
+    const scanned = html.replace(COMMENT_OR_TABLE_TAG, (tag) => {
+      if (tag.startsWith('<!--') || FRONT_MATTER_TABLE.test(tag)) return tag;
       const authored = authoredTableId(tag);
       const id = authored === undefined ? claimTableId() : claimId(authored);
       targets.push(id);
