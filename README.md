@@ -27,7 +27,7 @@ of the document; the outline highlights where you are as you scroll.
 
 It also folds away when you want the width back — the chevron in the preview's
 top-right corner, **graphite.md: Toggle Outline** from the Command Palette, or
-`Ctrl+G O`. With the pane gone the reading column takes the whole width and
+`Alt+M O`. With the pane gone the reading column takes the whole width and
 your text re-wraps to match, and which panels you folded is remembered per
 preview.
 
@@ -96,8 +96,8 @@ highlight.js, tinted to match the graphite theme.
 
 1. Open a `.md` file.
 2. Run **graphite.md: Open Preview to the Side** from the Command Palette, or
-   press `Ctrl+G S`. `Ctrl+G P` opens the preview in the current editor group
-   instead, and `Ctrl+G O` folds the outline pane away.
+   press `Alt+M S` (`Ctrl+M S` on a Mac). `Alt+M P` opens the preview in the
+   current editor group instead, and `Alt+M O` folds the outline pane away.
 3. The preview updates live as you type.
 
 If the preview ever misbehaves, the **graphite.md** output channel is where to

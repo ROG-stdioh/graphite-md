@@ -90,17 +90,20 @@
     "keybindings": [
       {
         "command": "graphiteMd.open",
-        "key": "ctrl+g p",
+        "key": "alt+m p",
+        "mac": "ctrl+m p",
         "when": "editorLangId == markdown"
       },
       {
         "command": "graphiteMd.openToSide",
-        "key": "ctrl+g s",
+        "key": "alt+m s",
+        "mac": "ctrl+m s",
         "when": "editorLangId == markdown"
       },
       {
         "command": "graphiteMd.toggleOutline",
-        "key": "ctrl+g o",
+        "key": "alt+m o",
+        "mac": "ctrl+m o",
         "when": "activeWebviewPanelId == 'graphiteMd' || editorLangId == markdown"
       }
     ],

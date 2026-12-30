@@ -18,10 +18,11 @@ npm run build
 Then press **F5** in VS Code (with this folder open as the workspace root)
 to launch an Extension Development Host with graphite.md loaded. Open any
 `.md` file in that host window and run **graphite.md: Open Preview to the
-Side** from the Command Palette (or `Ctrl+G S`). `Ctrl+G P` opens the preview
-in the group you are in and `Ctrl+G O` folds the outline pane; the three
-bindings are a chord of graphite.md's own because `Ctrl+K V` belongs to VS
-Code's built-in Markdown preview.
+Side** from the Command Palette, or press `Alt+M S` (`Ctrl+M S` on a Mac).
+`Alt+M P` opens the preview in the group you are in and `Alt+M O` folds the
+outline pane. The three bindings are a chord of graphite.md's own so that they
+shadow nothing: `Ctrl+K V` belongs to VS Code's built-in Markdown preview, and
+`Ctrl+G`, which they used to start with, is Go to Line.
 
 `npm run watch` rebuilds both bundles on save — the extension host and the
 webview. Reload the Extension Development Host window (`Cmd+R` / `Ctrl+R`) to
