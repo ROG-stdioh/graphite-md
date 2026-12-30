@@ -34,7 +34,8 @@ body{
    element rather than of the body — see .outline-toggle. It is the containing
    block so that the control is placed against the panes, which is what it has
    to clear, instead of against the viewport, which it does not. */
-.shell{ display:flex; flex: 1; min-height: 0; position: relative; }
+/* `container-type` is for the outline, which takes its width from this box's. */
+.shell{ display:flex; flex: 1; min-height: 0; position: relative; container-type: inline-size; }
 
 /* Held back while the frame has no size of its own. A frame that has never been
    given one, or that VS Code is only now giving back, is laid out at 300x150:
@@ -85,7 +86,10 @@ body{
 /* ---------- Center content ---------- */
 .content-pane-wrap{ flex: 1; min-width:0; }
 .content-pane{ padding: 40px 24px 160px; }
-.content-inner{ width: var(--content-width); min-width: 320px; margin: 0 auto; }
+/* The share of the pane the setting gives it, 320px if that is less, and never
+   more than the pane has. A word that is wider still, an address or a long name
+   in code, is broken rather than cut off. */
+.content-inner{ width: var(--content-width); min-width: min(320px, 100%); margin: 0 auto; overflow-wrap: break-word; }
 /* Cap a picture to the reading column rather than the pane. Screenshots are
    routinely 1300-1700px wide and the column is a fraction of the pane, so
    without this every image runs off the side and the reader gets a horizontal
@@ -280,7 +284,17 @@ body.drawing .mermaid:not(:has(svg)){ color: transparent; }
 .callout pre{ margin: 10px 0; }
 
 /* ---------- Right "on this page" — accordion, one section open at most ---------- */
-.toc-pane-wrap{ width: 300px; flex-shrink: 0; border-left: 1px solid var(--border); }
+/* 300px where there is room for it. Where there is not, it gives way before the
+   text does, down to 150px: the 368px are the reading column's 320 and the
+   padding on either side of it (#76).
+   `--open` is 1, and 0 when the pane is folded away. The fold animates that and
+   not the width, which follows the panel as it is resized and would trail behind
+   it if it were animated. */
+@property --open{ syntax: "<number>"; inherits: false; initial-value: 1; }
+.toc-pane-wrap{
+  --outline-width: clamp(150px, calc(100cqw - 368px), 300px);
+  width: calc(var(--outline-width) * var(--open)); flex-shrink: 0; border-left: 1px solid var(--border);
+}
 
 /* Folding the pane away, at the two speeds `graphiteMd.animation` asks for.
    The setting arrives as `data-anim` on the body rather than as a class on the
@@ -288,12 +302,12 @@ body.drawing .mermaid:not(:has(svg)){ color: transparent; }
    is where that build already writes display settings — `--content-width`
    rides on the same element for the same reason.
 
-   The animated fold is a width transition, which is the expensive one: the
+   The animated fold is a change of width, which is the expensive one: the
    reading column keeps its percentage share of a pane that is changing size, so
    every paragraph in it re-wraps on each frame, moving the text under somebody
    part way down it. That cost is the whole reason the speed is a setting. Two
    things keep it from being worse than it has to be: the pane's own content is
-   pinned to its 300px, so the outline's rows do not re-flow on the way out, and
+   pinned to the width it has open, so its rows do not re-flow on the way out, and
    `overflow: hidden` is what makes the pane leave rather than slide under the
    text beside it.
 
@@ -302,16 +316,16 @@ body.drawing .mermaid:not(:has(svg)){ color: transparent; }
    left behind to lay out, and the page is told the fold happened by the same
    code either way. */
 body[data-anim="smooth"] .toc-pane-wrap{
-  transition: width .2s cubic-bezier(.4,0,.2,1), border-left-color .2s ease;
+  transition: --open .2s cubic-bezier(.4,0,.2,1), border-left-color .2s ease;
   overflow: hidden;
 }
-body[data-anim="smooth"] .toc-pane-wrap .toc-pane{ width: 300px; }
+body[data-anim="smooth"] .toc-pane-wrap .toc-pane{ width: var(--outline-width); }
 /* `border-left-width` as well as the colour, because a border's width does not
    go away with its colour: the pane would keep a one-pixel box and the reading
    column would end a pixel short of the window for as long as the outline was
    folded. */
 body[data-anim="smooth"] .toc-pane-wrap.collapsed,
-.outline-collapsed body[data-anim="smooth"] .toc-pane-wrap{ width: 0; border-left-width: 0; border-left-color: transparent; }
+.outline-collapsed body[data-anim="smooth"] .toc-pane-wrap{ --open: 0; border-left-width: 0; border-left-color: transparent; }
 /* `.outline-collapsed` is the same fold, put on the root by the inline script in
    src/webviewHtml.ts for a page that starts folded. */
 body[data-anim="instant"] .toc-pane-wrap.collapsed,

@@ -903,7 +903,7 @@ function foldIsAnimated(): boolean {
  * Runs `fn` once the pane's width has stopped moving.
  *
  * `transitionend` fires once per animated property, so it is filtered to the one
- * being waited on: the border's colour fades over the same 200ms and would
+ * the width is made from: the border's colour fades over the same 200ms and would
  * otherwise be able to answer first. The timer is the backstop for a transition
  * that never runs at all — a backgrounded tab does not animate — because a page
  * waiting on an event that never came would leave the reading column's bar the
@@ -919,7 +919,7 @@ function whenWidthSettles(fn: () => void): void {
     fn();
   };
   const onEnd = (event: TransitionEvent): void => {
-    if (event.propertyName === 'width') finish();
+    if (event.propertyName === '--open') finish();
   };
   tocWrap.addEventListener('transitionend', onEnd);
   setTimeout(finish, 400);

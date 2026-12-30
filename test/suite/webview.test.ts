@@ -983,6 +983,50 @@ suite('the preview, driven through its own page', () => {
     assert.strictEqual(shown.canvas, 'rgba(0, 0, 0, 0)', 'the page is still painted with the panel\'s colour');
   });
 
+  // Side by side on a laptop, the preview gets about 550px. The outline kept 300
+  // of them and the reading column wanted 320 more, so the right of every line was
+  // cut off (#76). The widths are read in the step that sets them, which is also
+  // what says that the outline follows the panel and is not animated after it.
+  test('fits the text into a narrow preview, and the outline gives way first', async () => {
+    await preview(
+      await openFixture(
+        [
+          '# Narrow',
+          `A paragraph with https://example.com/${'path/'.repeat(30)} in it.`,
+          `## A heading with \`${'long_name_'.repeat(8)}\``,
+          `- [ ] a task with \`${'long_name_'.repeat(8)}\``,
+          `> ${'quoted'.repeat(20)}`,
+          '| a | b |\n|---|---|\n| 1 | 2 |',
+        ].join('\n\n')
+      )
+    );
+    await evaluate(pageInFrame('copy', true, { w: 1000, h: 600 }));
+
+    const seen: { w: number; outline: number; column: number; cutOff: number }[] = [];
+    for (const w of [1000, 700, 550, 420, 1000]) {
+      await evaluate(sizeFrame('copy', w, 600));
+      seen.push(
+        await evaluate(`(() => {
+          const page = document.getElementById('copy').contentDocument;
+          const pane = page.getElementById('contentPane');
+          return {
+            w: ${w},
+            outline: page.getElementById('tocPaneWrap').getBoundingClientRect().width,
+            column: page.getElementById('contentInner').getBoundingClientRect().width,
+            cutOff: pane.scrollWidth - pane.clientWidth,
+          };
+        })()`)
+      );
+    }
+    const all = JSON.stringify(seen);
+    assert.ok(seen.every((at) => at.cutOff === 0), `text runs past the edge of its pane: ${all}`);
+    const [wide, , laptop, narrow, wideAgain] = seen;
+    assert.strictEqual(wide?.outline, 300, `the outline gave way with room to spare: ${all}`);
+    assert.strictEqual(wideAgain?.outline, 300, `the outline did not follow the panel back out: ${all}`);
+    assert.ok(laptop && laptop.outline === 150 && laptop.column > 300, `the outline did not give way first: ${all}`);
+    assert.ok(narrow && narrow.outline === 150 && narrow.column > 150, `the outline left no room for the text: ${all}`);
+  });
+
   // The way out that keeps a page from being stuck hidden for good: a panel that
   // really is 300x150 never sends a resize, so the page stops waiting when it has
   // finished loading. The frame is closed here and never resized, so the load
