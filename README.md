@@ -142,12 +142,6 @@ VS Code 1.134.0 or later. No other setup — everything the preview needs
   injected into it. That is deliberate — a preview is a reading surface, not a
   place a document gets to execute — and it matches VS Code's own Markdown
   preview. Markup still renders; only the executing parts don't.
-- **The first preview opened in a window can pause for a few seconds** if the
-  document contains a diagram. The host reads and hashes the 3.18 MB Mermaid
-  bundle to derive the version in its URL, and on a cold file cache that read is
-  slow. It is paid once per window, not once per render, and a document without
-  a diagram never loads Mermaid at all.
-  ([#25](https://github.com/ROG-stdioh/graphite-md/issues/25))
 - Merged-cell tables (`rowspan` / `colspan`) aren't supported yet — a syntax
   for them is still being designed.
   ([#8](https://github.com/ROG-stdioh/graphite-md/issues/8))

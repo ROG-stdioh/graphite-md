@@ -10,7 +10,7 @@
  * image sources.
  */
 import * as path from 'path';
-import { contentVersion, mediaText } from './mediaVersion';
+import { fileVersion, mediaText } from './mediaVersion';
 import type { PreviewData, TocNode } from './shared/protocol';
 
 export interface WebviewHtmlOptions {
@@ -220,7 +220,7 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
   const mermaidTag =
     options.diagrams.length === 0
       ? ''
-      : `  <script nonce="${nonce}" src="${options.toWebviewUri(mermaid)}?v=${contentVersion(mermaid)}"></script>\n`;
+      : `  <script nonce="${nonce}" src="${options.toWebviewUri(mermaid)}?v=${fileVersion(mermaid)}"></script>\n`;
 
   // KaTeX's stylesheet is 360 KB with its fonts in it, so a page has it only when
   // there is math on it. It comes first, because preview.css restyles it.

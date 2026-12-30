@@ -8,8 +8,8 @@
 // serves a cached copy of an asset across panel reopens, so an extension that
 // ships new code can go on running the previous release's code — silently, for
 // the users who upgraded, which is the worst audience available to fail. No
-// check here can see VS Code's cache. It can see the URL, and a URL carrying
-// the file's own content version cannot go stale.
+// check here can see VS Code's cache. It can see the URL, and a URL that changes
+// with the file cannot go stale.
 //
 // It replaces a constant in the HTML template that had to be bumped by hand and
 // was forgotten twice, once per release that touched a media file. There is
@@ -27,7 +27,6 @@
 // Node run it directly; the cast reattaches the module type @types/node widens
 // to `any`. See esbuild.ts for the full note.
 const esbuild = require('esbuild') as typeof import('esbuild');
-const crypto = require('crypto') as typeof import('crypto');
 const fs = require('fs') as typeof import('fs');
 const os = require('os') as typeof import('os');
 const path = require('path') as typeof import('path');
@@ -69,6 +68,15 @@ async function main(): Promise<void> {
   // resolve; the cast names the module its contents came from.
   const { buildWebviewHtml } = require(bundle) as typeof import('../src/webviewHtml');
 
+  // Every file the page builder reads. Its bundle takes `fs` from where this
+  // script does, so a read in there comes through here.
+  const read: string[] = [];
+  const { readFileSync } = fs;
+  fs.readFileSync = ((...args: Parameters<typeof readFileSync>) => {
+    read.push(String(args[0]));
+    return readFileSync(...args);
+  }) as typeof readFileSync;
+
   let failures = 0;
   const check = (name: string, cond: boolean, detail?: string): void => {
     console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}`);
@@ -107,15 +115,11 @@ async function main(): Promise<void> {
     return { html, asked };
   };
 
-  // Computed here, independently of the module under test, so this is a
-  // comparison rather than the module agreeing with itself.
-  const digestOf = (absPath: string): string =>
-    crypto.createHash('sha256').update(fs.readFileSync(absPath)).digest('hex').slice(0, 12);
-
   const versionOf = (html: string): string => /mermaid\.min\.js\?v=([^"&]*)/.exec(html)?.[1] ?? '';
 
-  // Read here for the same reason. Empty for a file that is not there, which no
-  // page contains.
+  // Read here, independently of the module under test, so this is a comparison
+  // rather than the module agreeing with itself. Empty for a file that is not
+  // there, which no page contains.
   const textOf = (dir: string, file: string): string => {
     const absPath = path.join(dir, file);
     return fs.existsSync(absPath) ? fs.readFileSync(absPath, 'utf8') : '';
@@ -127,6 +131,7 @@ async function main(): Promise<void> {
 
   // ---- the page, against the real media directory ---------------------------
   const real = build(mediaDir);
+  const readForThePage = read.map((file) => path.relative(mediaDir, file).split(path.sep).join('/'));
 
   check(
     `the page links one media file, ${LINKED}`,
@@ -134,9 +139,17 @@ async function main(): Promise<void> {
     `asked for: ${real.asked.join(', ')} — write a file into the page instead of linking it, or the page can be shown before the file is there`
   );
   check(
-    `${LINKED} is versioned by its own contents`,
-    fs.existsSync(path.join(mediaDir, LINKED)) && versionOf(real.html) === digestOf(path.join(mediaDir, LINKED)),
-    'missing, or requested at a version that is not its own — run `npm run build` first'
+    `${LINKED} is requested at a version`,
+    !['', '0'].includes(versionOf(real.html)),
+    'missing — run `npm run build` first'
+  );
+  // It is over 3 MB, and reading it for its version froze every extension in the
+  // window for seconds (#25). The first half is the control: the other files are
+  // read, and this is where they are seen being read.
+  check(
+    'and is not read to find it',
+    WRITTEN_IN.every((file) => readForThePage.includes(file)) && !readForThePage.includes(LINKED),
+    `the page builder read: ${readForThePage.join(', ')}`
   );
   // The check the two above cannot make: a file added to the template without
   // going through `toWebviewUri` would not appear in `asked` — but it would
@@ -211,21 +224,28 @@ async function main(): Promise<void> {
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.copyFileSync(path.join(mediaDir, file), dest);
     }
+    const before = versionOf(build(scratch).html);
     check(
-      'the same bytes version the same wherever they sit',
-      versionOf(build(scratch).html) === versionOf(real.html),
-      'the version is meant to be derived from the contents, not from the path'
+      'mermaid keeps its version from one page to the next',
+      versionOf(build(scratch).html) === before,
+      'the page is built again after every edit, and each new URL is 3 MB fetched and compiled again'
     );
 
-    // A different length, so this holds on a filesystem whose timestamps are
-    // too coarse to separate two writes inside one tick — the size is the
-    // signal that survives everywhere.
+    // Longer by a line, which moves the size and, on most filesystems, the date.
     for (const file of [LINKED, ...WRITTEN_IN]) fs.appendFileSync(path.join(scratch, file), '\n/* rewritten */\n');
     const rewritten = build(scratch);
+    const after = versionOf(rewritten.html);
     check(
       'rewriting mermaid re-versions it',
-      versionOf(rewritten.html) === digestOf(path.join(scratch, LINKED)) && versionOf(rewritten.html) !== versionOf(real.html),
+      after !== before,
       'a version that did not move would serve the previous bundle to everyone who upgrades'
+    );
+    const later = new Date(Date.now() + 60_000);
+    fs.utimesSync(path.join(scratch, LINKED), later, later);
+    check(
+      'and so does replacing it with one of the same size',
+      versionOf(build(scratch).html) !== after,
+      'the size alone does not tell two releases of it apart'
     );
     check(
       'a file the page carries is carried as it is now',

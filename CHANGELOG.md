@@ -84,6 +84,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#78](https://github.com/ROG-stdioh/graphite-md/issues/78))
 - **Forms written in a document stay switched off** after the first render.
   ([#78](https://github.com/ROG-stdioh/graphite-md/issues/78))
+- **The first preview in a window no longer holds up the editor.** If the document
+  had a diagram, all 3 MB of Mermaid was read first, only to make a version number
+  for it, and every extension in the window waited. On one machine that took 4.5
+  seconds. ([#25](https://github.com/ROG-stdioh/graphite-md/issues/25))
 
 ## [0.3.0] - 2026-10-05
 

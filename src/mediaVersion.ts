@@ -1,63 +1,23 @@
 /**
- * A content-derived version for a file the webview loads.
+ * The extension's own media files, as the page needs them: the text of the ones
+ * that are written into it, and a version for the one it links.
  *
- * VS Code's webview will serve a cached copy of an asset across panel reopens,
- * so an updated `media/preview.js` can keep running last release's code — with
- * no error, to exactly the users who upgraded correctly. The way out is to put
- * something in the URL that changes when the bytes change, and the only thing
- * that always changes with the bytes is the bytes.
- *
- * This replaced a constant in the HTML template that had to be bumped by hand,
- * and that was forgotten twice — once per release that touched a media file.
- * A step that depends on someone remembering is not a mechanism; deriving the
- * value from the file removes the step.
- *
- * Deliberately free of `vscode`: it is `fs` and `crypto` over a path, so
+ * Deliberately free of `vscode`: it is `fs` over a path, so
  * scripts/media-version-check.ts can exercise it outside the editor.
+ *
+ * Neither function throws. The HTML is built outside the try/catch that renders
+ * the error page, so a throw here is a blank panel with nothing to read.
  */
-import * as crypto from 'crypto';
 import * as fs from 'fs';
-
-/**
- * Served when a media file cannot be read.
- *
- * A missing file already means a broken preview, and this must not turn that
- * into a thrown error: the HTML is built outside the try/catch that renders the
- * error page, so a throw here surfaces as a blank panel with nothing to read.
- * Any stable value does — there is no cache to go stale against a file that is
- * not being served.
- */
-const UNREADABLE = '0';
-
-/**
- * What was hashed last time, and the answer, so a rebuild is not re-read on
- * every keystroke — `renderIntoPanel` runs on every edit, and mermaid.min.js
- * alone is 3.2 MB.
- *
- * Keyed on mtime and size as well as the path, because memoising on the path
- * alone would put the bug back in the one place it is easiest to hit:
- * `npm run build` rewrites `media/preview.js`, and a panel reopened afterwards
- * still lives in the same extension host, so a path-keyed cache would go on
- * handing back the previous bundle's URL. Two writes inside one mtime tick
- * would have to also leave the length unchanged to slip through.
- *
- * The stat is what makes that safe, and it is cheap enough to do on every
- * render — which is the whole reason the version can be trusted to be current.
- */
-interface Stamp {
-  mtimeMs: number;
-  size: number;
-  version: string;
-}
-
-const stamps = new Map<string, Stamp>();
 
 const texts = new Map<string, { mtimeMs: number; size: number; text: string }>();
 
 /**
- * A media file's text, for one that is written into the page rather than linked
- * from it. Kept until the file changes, by the same test as above, and empty
- * when it cannot be read.
+ * A media file's text, or nothing when it cannot be read.
+ *
+ * Kept until the file changes, because the page is built again on every edit.
+ * "Changes" and not "for good": `npm run build` rewrites these files under an
+ * extension host that is still running.
  */
 export function mediaText(absPath: string): string {
   try {
@@ -73,25 +33,22 @@ export function mediaText(absPath: string): string {
 }
 
 /**
- * A short digest of the file's contents, stable for given bytes.
+ * A version for a file the page links, to go in its URL.
  *
- * Truncated because this is a cache key, not a security boundary: the value
- * only has to tell one build of a file from the next, and 48 bits does that
- * with room to spare while keeping the URLs readable in devtools.
+ * VS Code keeps a webview's files from one panel to the next, so an updated file
+ * can go on being served as it was before the update, with no error. A URL that
+ * changes with the file cannot.
+ *
+ * Its size and date, and not a hash of what is in it. The file is mermaid, at
+ * over 3 MB, and on a machine that scans files as they are opened the first read
+ * took 4.5 seconds, with every extension in the window waiting for it (#25).
  */
-export function contentVersion(absPath: string): string {
+export function fileVersion(absPath: string): string {
   try {
-    const stat = fs.statSync(absPath);
-    const known = stamps.get(absPath);
-    if (known && known.mtimeMs === stat.mtimeMs && known.size === stat.size) return known.version;
-
-    const version = crypto.createHash('sha256').update(fs.readFileSync(absPath)).digest('hex').slice(0, 12);
-    stamps.set(absPath, { mtimeMs: stat.mtimeMs, size: stat.size, version });
-    return version;
+    const { mtimeMs, size } = fs.statSync(absPath);
+    return `${size.toString(36)}-${Math.trunc(mtimeMs).toString(36)}`;
   } catch {
-    // Includes a read that fails after a successful stat — a file deleted
-    // mid-render, a permissions change. One file's version is not worth the
-    // panel.
-    return UNREADABLE;
+    // A file that is not there is not served either, so nothing can be stale.
+    return '0';
   }
 }
