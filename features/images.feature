@@ -49,6 +49,28 @@ Feature: Images
     Then the host was asked to resolve "one.png"
     And the host was asked to resolve "two.png"
 
+  # A heading is turned into HTML on its own, apart from the rest of the page, so
+  # it has to be handed the same resolver or its picture is a broken box (#28).
+  Scenario: An image in a heading is resolved
+    Given the host resolves image sources
+    And a markdown document:
+      """
+      ## The ![logo](logo.png) release
+      """
+    When the preview renders it
+    Then the host was asked to resolve "logo.png"
+    And the image is loaded from "resolved:logo.png"
+
+  Scenario: An image in the document title is resolved
+    Given the host resolves image sources
+    And a markdown document:
+      """
+      # ![logo](logo.png) graphite
+      """
+    When the preview renders it
+    Then the host was asked to resolve "logo.png"
+    And the image is loaded from "resolved:logo.png"
+
   Scenario: The alt text survives the rewrite
     Given the host resolves image sources
     And a markdown document:

@@ -901,7 +901,8 @@ export function renderMarkdown(rawSource: string, env: RenderEnv = {}): RenderRe
       const level = Number(t.tag.slice(1)); // "h2" -> 2
       const inline = at(tokens, i + 1, 'the inline token after a heading_open');
       const titleText = inline.content;
-      const titleHtml = md.renderer.renderInline(inline.children || [], md.options, {});
+      // The same env as the body: the image rule asks it where a source is.
+      const titleHtml = md.renderer.renderInline(inline.children || [], md.options, env);
       i += 2; // skip inline + heading_close
 
       // The anchor is claimed first so the author-facing name wins any contest

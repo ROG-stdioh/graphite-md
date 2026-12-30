@@ -146,9 +146,6 @@ VS Code 1.134.0 or later. No other setup — everything the preview needs
   slow. It is paid once per window, not once per render, and a document without
   a diagram never loads Mermaid at all.
   ([#25](https://github.com/ROG-stdioh/graphite-md/issues/25))
-- **An image inside a heading isn't resolved.** `## The ![logo](logo.png)
-  release` shows a broken box, though the same image in a paragraph below
-  renders fine. ([#28](https://github.com/ROG-stdioh/graphite-md/issues/28))
 - Merged-cell tables (`rowspan` / `colspan`) aren't supported yet — a syntax
   for them is still being designed.
   ([#8](https://github.com/ROG-stdioh/graphite-md/issues/8))
