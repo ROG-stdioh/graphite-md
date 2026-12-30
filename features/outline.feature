@@ -223,3 +223,61 @@ Feature: The outline pane
       | table   | target  |
       | Report  | table-1 |
       | Detail  | table-2 |
+
+  # The pane lists headings as the page shows them. It used to show each one's
+  # Markdown, asterisks and URL and all (#78).
+  Scenario: A heading is listed as the page reads it, without its Markdown
+    Given the typographer is on
+    And a markdown document:
+      """
+      ## **Bold** and [a link](https://example.com)
+
+      ## Run `npm test` for $x^2$ with ![the logo](logo.png)
+
+      ## Noted[^1] <sup>raw</sup>
+
+      ## "Quoted"    words -- apart
+
+      [^1]: A note.
+      """
+    When the preview renders it
+    Then the outline reads:
+      | section                            | depth |
+      | Bold and a link                    | 0     |
+      | Run npm test for x^2 with the logo | 0     |
+      | Noted raw                          | 0     |
+      | “Quoted” words – apart             | 0     |
+
+  Scenario: A heading with no words to show is listed as Untitled
+    Given a markdown document:
+      """
+      ## ![](logo.png)
+      """
+    When the preview renders it
+    Then the outline reads:
+      | section  | depth |
+      | Untitled | 0     |
+
+  Scenario: Tables and diagrams are filed under the same words
+    Given a markdown document:
+      """
+      # The **big** report
+
+      | a |
+      |---|
+      | 1 |
+
+      ## [Costs](https://example.com) of `parse`
+
+      | b |
+      |---|
+      | 2 |
+
+      ```mermaid
+      graph TD;
+      ```
+      """
+    When the preview renders it
+    Then the outline lists a table named "The big report"
+    And the outline lists a table named "Costs of parse"
+    And the outline lists a diagram named "Costs of parse"

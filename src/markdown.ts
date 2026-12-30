@@ -731,6 +731,34 @@ function plainText(tokens: readonly Token[]): string {
     .join('');
 }
 
+// What a reader sees in a finished heading, which is what the outline calls it.
+// Not plainText above: that makes the anchor, by GitHub's rule.
+function shownText(tokens: readonly Token[]): string {
+  return tokens
+    .map((t) => {
+      switch (t.type) {
+        case 'text':
+        case 'text_special': // left only inside an image's description by now
+        case 'code_inline':
+        case 'math_inline':
+        case 'math_inline_double':
+          return t.content;
+        case 'image':
+          return shownText(t.children ?? []);
+        case 'softbreak':
+        case 'hardbreak':
+          return ' ';
+        default:
+          return '';
+      }
+    })
+    .join('');
+}
+
+function headingLabel(tokens: readonly Token[]): string {
+  return shownText(tokens).replace(/\s+/g, ' ').trim() || 'Untitled';
+}
+
 // What a heading's anchor is made from, read off as soon as its line has been
 // parsed. GitHub makes the anchor from the text as it was written, and the rules
 // after this one rewrite it for looks: once the typographer has drawn `--` as a
@@ -900,7 +928,7 @@ export function renderMarkdown(rawSource: string, env: RenderEnv = {}): RenderRe
     if (t.type === 'heading_open' && t.level === 0) {
       const level = Number(t.tag.slice(1)); // "h2" -> 2
       const inline = at(tokens, i + 1, 'the inline token after a heading_open');
-      const titleText = inline.content;
+      const titleText = headingLabel(inline.children || []);
       // The same env as the body: the image rule asks it where a source is.
       const titleHtml = md.renderer.renderInline(inline.children || [], md.options, env);
       i += 2; // skip inline + heading_close
