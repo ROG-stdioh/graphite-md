@@ -62,3 +62,4 @@ DEVELOPMENT.md
 # roadmap sitting in the working tree would ship while CI stayed green. That is
 # exactly how scripts/package-check.ts caught it.
 ROADMAP.md
+STATUS.md
