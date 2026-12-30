@@ -332,8 +332,10 @@ different from a web page loading its own stylesheet.
   failed to load", and the page is told which is which rather than guessing.
 - **`src/mediaVersion.ts`** — reads the media files that go into the page, and
   makes the version in mermaid's URL, which is what stops an upgrading user
-  running the previous release's cached bundle. Both are kept per file for as long
-  as its size and timestamp stay the same.
+  running the previous release's cached bundle. The text is kept for as long as a
+  file's size and date stay the same. The version is made of those two, so that
+  mermaid is never read: at 3 MB, the first read could freeze every extension in
+  the window for seconds.
 - **`src/sourceRef.ts`** — turning an image `src` written in a document into a
   URL the webview may load, or a refusal with a reason. Separate from
   `extension.ts` for the same reason `settings.ts` is: it is a pure decision
@@ -451,23 +453,6 @@ the reason instead of "fixing" it.
   auto-scroll to follow the cursor. (Re-renders do preserve the preview's
   scroll position — see the webview-state scroll restore in
   `src/webview/main.ts`.)
-- The media version is memoised per file on size and timestamp, so a 3.2 MB
-  mermaid bundle is not re-hashed on every keystroke. A rewrite that changed
-  neither — the same length, inside one filesystem timestamp tick — would go
-  unnoticed until the next one. Nothing in the build does that: two builds
-  producing identical bytes want the same version anyway, and different bytes
-  differing only in length is not a thing an edit does.
-- **The first render in a window can block the extension host for seconds**, and
-  the cause is measured rather than suspected. The `stages` line in the Output
-  Channel splits a render into `pre` / `text` / `markdown` / `html` / `webview`;
-  on a reported ~4.5 s first render, 4508 ms of the total was `html` — the
-  `buildWebviewHtml` span, whose only I/O is `contentVersion` reading and
-  hashing the media files, 3.18 MB of that being Mermaid. The same calls measure
-  2.2 ms of actual CPU on this machine, so the time is I/O wait on a cold file
-  cache rather than computation, and it is paid once per extension host rather
-  than once per render. The Mermaid gate in `webviewHtml.ts` already removes it
-  for a document with no diagram, because the file is then never named and so
-  never read at all; what remains is the first render of a document that has
-  one. A manifest of media versions written at build time would remove the read
-  entirely — the render path would look a version up instead of deriving it.
-  ([#25](https://github.com/ROG-stdioh/graphite-md/issues/25))
+- A media file counts as unchanged while its size and date are. A rewrite that
+  changed neither — the same length, inside one filesystem timestamp tick — would
+  go unnoticed until the next one.
