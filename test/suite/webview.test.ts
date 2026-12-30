@@ -214,54 +214,6 @@ async function preview(doc: vscode.TextDocument): Promise<void> {
   // marker only says the content arrived, and the host may still have a render
   // in flight behind it. See `settle`.
   await settle();
-  // Then that the page has its stylesheet. See `styled`.
-  await styled();
-}
-
-/**
- * Wait for the preview's own stylesheet to have arrived.
- *
- * The sheet is a separate request from the HTML, and a `<link>` in the head
- * does not hold up the body: a document can be complete enough to find
- * `#contentInner` in and still have no styles at all, stacked as one column of
- * plain blocks. Every measurement in this file is a measurement of layout, so
- * on a slow machine that page is not "nearly ready", it is a different page —
- * and one that answers with numbers reading exactly like a broken feature.
- * Observed on a slow run, before this wait existed: the corner control 2900px
- * down the page and the scrollbar's track the width of the window, reported as
- * the control overlapping the bar by 37px.
- *
- * A reader never sees that page, and this is not a stand-in for a product bug:
- * a browser paints nothing until its stylesheets are in, so the unstyled
- * document exists only between the parse and the first paint — which is exactly
- * the window a debugger can evaluate in, and the reason this is fixed here
- * rather than in the preview.
- *
- * `cssRules` is the signal, and it is about the file arriving rather than about
- * any particular rule: the browser puts the sheet in `document.styleSheets` the
- * moment it parses the tag, with no rules in it until the file lands. Waiting
- * on a computed style instead would tie every test's setup to one rule, and
- * fail the whole file — with a message about styling — the day that rule is
- * legitimately changed.
- *
- * After `settle`, deliberately. Both are polls of the live page, so if a
- * re-render lands during this one the new document simply has to fetch its
- * stylesheet before this can return; the reverse order would let the page
- * settle after the styles were confirmed.
- */
-async function styled(): Promise<void> {
-  await waitFor(
-    'the preview to be styled',
-    `(() => {
-      const sheet = [...document.styleSheets].find((s) => String(s.href).includes('preview.css'));
-      if (!sheet) return null;
-      try {
-        return sheet.cssRules.length > 0;
-      } catch {
-        return null;
-      }
-    })()`
-  );
 }
 
 /** An expression that answers whether the outline pane is folded away. */
@@ -362,21 +314,11 @@ function pageInFrame(id: string, finish: boolean, size = { w: 300, h: 150 }, sta
       getState() { return ${JSON.stringify(state)}; },
       setState() {},
     });
-    // The stylesheet is copied in rather than linked, because the link cannot work
-    // from here: the media files are served to the webview's own document and the
-    // resource service refuses a frame inside it — the sheet arrives in the child
-    // cross-origin and unreadable, with none of its rules applied. Measured, not
-    // assumed; the first version of this test linked the stylesheet and waited
-    // twenty seconds for it. Without the rules the copy is a different document:
-    // the same markup laid out as a plain one.
-    const sheet = [...document.styleSheets].find((s) => String(s.href).includes('preview.css'));
-    const rules = [...sheet.cssRules].map((rule) => rule.cssText).join('\\n');
     child.open();
     // outerHTML carries no doctype, and a document without one is laid out in
     // quirks mode — a different layout from the page's, in ways that reach the
     // numbers this reads.
     child.write('<!DOCTYPE html>' + document.documentElement.outerHTML);
-    child.head.insertAdjacentHTML('beforeend', '<style>' + rules + '</style>');
     ${finish ? 'child.close();' : ''}
     return ${frameState(id)};
   })()`;
@@ -483,7 +425,6 @@ async function shows(doc: vscode.TextDocument): Promise<void> {
     `document.querySelector('#contentInner')?.textContent.includes(${JSON.stringify(marker)})`
   );
   await settle();
-  await styled();
 }
 
 /**

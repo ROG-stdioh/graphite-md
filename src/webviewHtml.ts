@@ -10,7 +10,7 @@
  * image sources.
  */
 import * as path from 'path';
-import { contentVersion } from './mediaVersion';
+import { contentVersion, mediaText } from './mediaVersion';
 import type { PreviewData, TocNode } from './shared/protocol';
 
 export interface WebviewHtmlOptions {
@@ -36,19 +36,17 @@ export interface WebviewHtmlOptions {
 }
 
 export function buildWebviewHtml(options: WebviewHtmlOptions): string {
-  // Every media URL in the template below is built here, and that is the point:
-  // the version is not a step a caller can forget, because there is no way to
-  // name a media file in this page that does not come through this function.
-  // Adding a fifth script is stamped by construction — which is the property
-  // the hand-maintained constant never had.
+  // Everything the page is drawn with is written into it: styles, fonts and
+  // preview.js.
   //
-  // One version per file rather than one for the set, because that is how they
-  // are cached: preview.css and preview.js are separate entries, and a change
-  // to one has no business refetching the other.
-  const mediaUrl = (relPath: string): string => {
-    const absPath = path.join(options.mediaDir, relPath);
-    return `${options.toWebviewUri(absPath)}?v=${contentVersion(absPath)}`;
-  };
+  // VS Code shows a new page when it has loaded, or 200 ms after writing it,
+  // whichever is first. Anything the page links is fetched through VS Code's own
+  // window, and when that is busy, 200 ms is not enough. What was shown then was
+  // whatever had arrived. Filmed after edits with the CPU slowed 4x: the top of
+  // the document beside an empty outline, because preview.js was still on its way,
+  // and earlier a page with no styles at all. A page that links nothing has run
+  // its script before VS Code gets a turn to show it.
+  const written = (relPath: string): string => mediaText(path.join(options.mediaDir, relPath));
 
   // One nonce for the page, shared by the CSP and every script tag the page
   // carries, the boot guard below included. A second call would generate a
@@ -76,7 +74,9 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
     imgSrc,
     mediaSrc,
     `style-src ${options.cspSource} 'unsafe-inline'`,
-    `font-src ${options.cspSource}`,
+    // `data:` is the preview's own fonts, which are inside its stylesheets rather
+    // than beside them. scripts/copy-assets.ts has the reason.
+    `font-src ${options.cspSource} data:`,
     // Nonce, and only a nonce. There is no `'unsafe-inline'` here and there
     // must never be one: with raw HTML rendering, an inline `<script>` or an
     // `onclick=` attribute is markup an author can now write, and this
@@ -193,7 +193,8 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
   measure();
 })();`;
 
-  // mermaid is emitted only when the document has a diagram to draw.
+  // mermaid is the one file the page still links, and only when the document has a
+  // diagram to draw.
   //
   // It is 3.18 MB of JavaScript, and the page parses and executes it on every
   // load — measured on this machine at 164 ms of a 169 ms reload, which makes it
@@ -211,29 +212,28 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
   // than being left to a runtime check in the page.
   //
   // It is the last script, after preview.js, because it is the slow one and
-  // nothing on the page waits for it but the diagrams. VS Code shows a page 200
-  // ms after writing it, finished or not, and with mermaid first a slow parse
-  // meant the reader was shown a page no script had touched yet: at the top of
-  // the document, with an empty outline (#72).
+  // nothing on the page waits for it but the diagrams (#72).
+  //
+  // The version is what keeps an upgrade from running the previous release's copy
+  // out of the webview's cache. See src/mediaVersion.ts.
+  const mermaid = path.join(options.mediaDir, 'vendor/mermaid.min.js');
   const mermaidTag =
     options.diagrams.length === 0
       ? ''
-      : `  <script nonce="${nonce}" src="${mediaUrl('vendor/mermaid.min.js')}"></script>\n`;
+      : `  <script nonce="${nonce}" src="${options.toWebviewUri(mermaid)}?v=${contentVersion(mermaid)}"></script>\n`;
 
-  // The KaTeX stylesheet is the one media file whose own dependencies are not
-  // versioned here: its 60 `url(fonts/…)` references resolve against the
-  // stylesheet's URL but do not inherit its query string, so a `?v=` on this
-  // link would leave every font file cached under its old name.
-  // scripts/copy-assets.ts bakes a version of the font set into the copied CSS
-  // instead, which is what closes that loop — see its comment for the chain.
+  // KaTeX's stylesheet is 360 KB with its fonts in it, so a page has it only when
+  // there is math on it. It comes first, because preview.css restyles it.
+  const hasMath = options.bodyHtml.includes('class="katex');
+  const styles = [...(hasMath ? ['vendor/katex.css'] : []), 'vendor/fonts.css', 'preview.css'].map(written).join('\n');
+
   return /* html */ `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
 <script nonce="${nonce}">${bootGuard}</script>
-<link rel="stylesheet" href="${mediaUrl('vendor/katex/katex.min.css')}">
-<link rel="stylesheet" href="${mediaUrl('preview.css')}">
+<style>${styles}</style>
 </head>
 <body style="--content-width:${options.contentWidth}%" data-anim="${options.animation ? 'smooth' : 'instant'}">
   <div class="shell">
@@ -271,7 +271,7 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
   </div>
 
   <script nonce="${nonce}">window.__PREVIEW_DATA__ = ${JSON.stringify(initialData)};</script>
-  <script nonce="${nonce}" src="${mediaUrl('preview.js')}"></script>
+  <script nonce="${nonce}">${written('preview.js')}</script>
 ${mermaidTag}</body>
 </html>`;
 }

@@ -24,6 +24,8 @@ interface VsCodeApi {
 declare function acquireVsCodeApi(): VsCodeApi;
 
 interface MermaidApi {
+  /** Mermaid's settings before anybody has changed one, a section for each kind of diagram. */
+  mermaidAPI?: { defaultConfig: Record<string, unknown> };
   initialize(config: Record<string, unknown>): void;
   run(options: { querySelector: string }): Promise<unknown>;
 }

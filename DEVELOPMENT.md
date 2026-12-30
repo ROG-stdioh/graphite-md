@@ -59,7 +59,7 @@ the pull request that actually reaches users is the `dev` → `main` release one
 vocabulary, so it also serves as a statement of what the extension promises:
 
 ```bash
-npm run test:bdd   # 189 scenarios in features/, ~1s
+npm run test:bdd   # the scenarios in features/, ~1s
 ```
 
 Scenarios live in `features/*.feature`, one file per area, with steps in
@@ -132,20 +132,24 @@ layer that runs in seconds, and the input it has to survive — a hand-edited
 `"contentWidth": "80"` arriving as a string — is exactly the kind that goes
 wrong quietly.
 
-**The media check** asserts that every file the preview page loads is requested
-at a URL carrying a version derived from that file's own contents:
+**The media check** asserts that the preview's page carries everything it is
+drawn with, and links nothing but mermaid:
 
 ```bash
 npm run build && npm run check:media   # needs the build: media/vendor/ is copied
 ```
 
-VS Code's webview serves a cached copy of an asset across panel reopens, so
-without a version an upgrading user keeps running the previous release's code —
-silently, and for exactly the people who upgraded. The version is derived at
-runtime from the file on disk (`src/mediaVersion.ts`), which is what makes it
-impossible to forget; the check is what proves each URL actually carries one. It
-replaced a `MEDIA_VERSION` constant in the HTML template that was bumped by
-hand, and missed, once per release that touched a media file.
+VS Code shows a new page when it has loaded, or 200 ms after writing it,
+whichever is first, and a linked file comes through VS Code's own window. When
+that is busy the file is late, and the reader is shown a page without it: no
+styles, or no script to put them back where they were. So `preview.js`, the
+stylesheets and the fonts are written into the page, and the check fails when
+something is linked instead.
+
+Mermaid is the exception, at 3 MB and only for a document with a diagram. The
+webview keeps a cached copy of it across panel reopens, so its URL carries a
+version (`src/mediaVersion.ts`), or an upgrading user would go on running the
+previous release's copy. The check is what proves the URL has one.
 
 **The packaging check** asks vsce which files it would actually put in the
 .vsix, then fails on any that is not explicitly expected:
@@ -281,9 +285,12 @@ different from a web page loading its own stylesheet.
 
 - **`src/extension.ts`** — activation, command registration, webview
   lifecycle, the settings.json <-> webview two-way sync (content width,
-  checklist edits), and render scheduling: renders are debounced, and a panel
-  that is not visible skips its render and catches up when it becomes visible
-  again.
+  checklist edits), and deciding when the page is rebuilt. A rebuild throws the
+  page away and loads another, so everything that might need one goes through
+  `renderIfStale`, which does nothing unless the text, or a setting the page was
+  built with, has changed. Edits are debounced, and a panel that is not visible
+  catches up when it is shown again. A file that is open in no tab is watched on
+  disk.
 - **`src/markdown.ts`** — markdown-it configured to:
   - pass raw HTML through as markup (`html: true`), matching VS Code's own
     preview. The boundary is the page's Content-Security-Policy, not this
@@ -311,18 +318,21 @@ different from a web page loading its own stylesheet.
   - collect headings/tables/diagrams into `TocNode[]` arrays, handed to the
     webview as `window.__PREVIEW_DATA__` so the client never needs to
     re-parse the DOM to build the outline
-- **`src/webviewHtml.ts`** — the page the webview loads, as a string. Pure in
-  the same sense `markdown.ts` is: no `vscode` import, no filesystem access of
-  its own, so `scripts/media-version-check.ts` can build the real page and
-  assert on it without an editor. Two things the page cannot know — where the
-  media directory is, and how a path becomes a loadable URL — arrive as
-  arguments. It is also where the Mermaid `<script>` is gated on the document
+- **`src/webviewHtml.ts`** — the page the webview loads, as a string, with its
+  script, styles and fonts written into it. It has no `vscode` import, so
+  `scripts/media-version-check.ts` can build the real page and assert on it
+  without an editor. Two things the page cannot know — where the media directory
+  is, and how a path becomes a loadable URL — arrive as arguments. The small
+  script in its head runs before anything is laid out, and handles what has to be
+  right from the first frame. It is also where the Mermaid `<script>` is gated on
+  the document
   actually having a diagram, which is worth reading before changing: the tag's
   *absence* is ambiguous between "no diagrams" and "diagrams, but the file
   failed to load", and the page is told which is which rather than guessing.
-- **`src/mediaVersion.ts`** — the content-derived version in each media URL,
-  which is what stops an upgrading user running the previous release's cached
-  bundle. Memoised per file on size and timestamp.
+- **`src/mediaVersion.ts`** — reads the media files that go into the page, and
+  makes the version in mermaid's URL, which is what stops an upgrading user
+  running the previous release's cached bundle. Both are kept per file for as long
+  as its size and timestamp stay the same.
 - **`src/sourceRef.ts`** — turning an image `src` written in a document into a
   URL the webview may load, or a refusal with a reason. Separate from
   `extension.ts` for the same reason `settings.ts` is: it is a pure decision
@@ -349,11 +359,14 @@ different from a web page loading its own stylesheet.
   `media/preview.js`: the git-graph SVG outline,
   soft-scroll navigation, custom overlay scrollbars, the accordion
   ("On this page" -> Content / Tables / Diagrams, at most one open), the
-  outline's fold (its state rides in `vscode.setState` beside the scroll
-  position, which is why a re-render does not spring the pane back open), and
+  outline's fold, putting a rebuilt page back the way its reader left it, and
   the halftone callout background (real SVG circles sized from the element's
   actual `clientWidth`/`clientHeight` via `ResizeObserver` — never a
-  stretched raster).
+  stretched raster). What survives a rebuild is kept in `vscode.setState`: how the
+  outline is arranged, for the panel, and for each document its scroll position,
+  its folds, and the sizes its diagrams and pictures came out at. Those sizes are
+  held open on the next page until the real ones are there, or everything below
+  them would move.
 - **`tsconfig.json` / `src/webview/tsconfig.json` / `tsconfig.node.json`** —
   three checked programs with deliberately different environments: the host gets
   node types and no DOM, the webview gets DOM and no node types, and neither can
@@ -365,13 +378,13 @@ different from a web page loading its own stylesheet.
   the contract cannot drift without one of them failing to build. esbuild does
   all the emitting; every program is a pure checker, so `npm run typecheck` is
   the thing that makes `strict` mean anything.
-- **`scripts/copy-assets.ts`** — copies just the KaTeX CSS/fonts and the
-  Mermaid bundle out of `node_modules` into `media/vendor/`, so the webview
-  never reaches out to a CDN at runtime (which its Content-Security-Policy
-  blocks anyway). The copied KaTeX CSS is not byte-identical to the one in
-  `node_modules`: its 60 `url(fonts/…)` references get a version baked in, since
-  a stylesheet's query string does not reach the URLs written inside it, and
-  that is the only way those files can be cache-busted at all.
+- **`scripts/copy-assets.ts`** — makes `media/vendor/` out of `node_modules`: the
+  Mermaid bundle, KaTeX's stylesheet, and one for DM Sans and DM Mono, so the
+  webview never reaches out to a CDN at runtime (which its
+  Content-Security-Policy blocks anyway). Each stylesheet has its fonts inside it
+  as `data:` URLs, because a font in a file of its own arrives after the page has
+  been drawn, and the page is drawn again after every edit. The licenses of all
+  three typefaces go along in `fonts-license.txt`.
 
 ## Settings
 
@@ -386,15 +399,11 @@ reads in the Settings UI, so change it there and here together.
 | `graphiteMd.animation` | `true` | Animates the outline's fold. Off makes it instant; the system's "reduce motion" setting always makes it instant. |
 
 An open preview picks a change up live, through the single
-`onDidChangeConfiguration` listener in `src/extension.ts`. Its three branches
+`onDidChangeConfiguration` listener in `src/extension.ts`. Its branches
 deliberately take different paths. Width and animation message the webview,
-because a re-render would throw away the scroll position, the fold state and
-the drawn diagram to change a number that affects none of them. Remote images
-cannot: the permission lives in the page's CSP, which is part of the document,
-so answering it any other way means writing a new one — and losing the scroll
-position, which is the honest cost of changing what the page may load.
-Typographer has no branch: it changes rendered output, and the next render (any
-edit) picks it up.
+because neither changes anything a new page would be needed for. The other two
+need one: whether remote images are allowed is part of the page's CSP, and the
+typographer changes the text itself.
 
 Each of the four has a resolver in `src/settings.ts` rather than an inline
 coercion in `extension.ts`, because that module cannot be required outside a
@@ -417,6 +426,7 @@ mermaid only became built in at 1.121, and anything here will rot the same way.
 | Typographer | `markdown.preview.typographer`, **off** | `graphiteMd.typographer`, **on** | Deliberate; the two options are named alike so a team can align them |
 | Front matter | rendered as a table | rendered as a table | Same |
 | Remote images | `img-src https:` — the network is allowed | off by default | Deliberate upgrade; the setting is the opt-in |
+| Typeface | `markdown.preview.fontFamily`, a system font by default | DM Sans, and DM Mono for code, shipped with the extension | Deliberate; only math is set in another, because KaTeX places every symbol by its own fonts |
 | Task lists | none — `- [ ]` stays literal text | clickable, writes back to the file | We exceed; no counterpart exists |
 | Footnotes, `^sup^`, `~sub~`, `++ins++`, `==mark==` | none | five plugins | We exceed; no counterpart exists |
 | Math | KaTeX, via `markdown.math.enabled` | KaTeX via `markdown-it-texmath` | Same capability, different plugin — the delimiter rules are ours to test, not to assume |
@@ -460,6 +470,3 @@ the reason instead of "fixing" it.
   one. A manifest of media versions written at build time would remove the read
   entirely — the render path would look a version up instead of deriving it.
   ([#25](https://github.com/ROG-stdioh/graphite-md/issues/25))
-- The typographer setting is read at render time, so a change to it lands on
-  the next render rather than the moment you flip it. Width, animation and
-  remote images all take effect immediately.

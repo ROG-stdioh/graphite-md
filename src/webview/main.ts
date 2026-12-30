@@ -1458,6 +1458,23 @@ function releaseDiagramSpace(): void {
   }
 }
 
+const DIAGRAM_FONT = '"DM Sans", sans-serif';
+
+/**
+ * The typefaces mermaid would pick for itself, all set to the page's.
+ *
+ * Sequence, journey and C4 diagrams each have settings of their own for this,
+ * one for every kind of box, and take no notice of the one that is meant to
+ * cover everything. Read off mermaid's own defaults, so none is missed.
+ */
+function diagramFonts(defaults: Record<string, unknown>): Record<string, unknown> {
+  const sections = Object.entries(defaults).map(([name, section]) => {
+    const keys = Object.keys(recordOf(section)).filter((key) => key.endsWith('FontFamily'));
+    return [name, Object.fromEntries(keys.map((key) => [key, DIAGRAM_FONT]))] as const;
+  });
+  return Object.fromEntries(sections.filter(([, fonts]) => Object.keys(fonts).length > 0));
+}
+
 function drawDiagrams(): void {
   const finish = (): void => {
     releaseDiagramSpace();
@@ -1483,6 +1500,8 @@ function drawDiagrams(): void {
     // Off because we draw the diagrams ourselves, so that the page knows when
     // they are done and its height is final.
     startOnLoad: false,
+    fontFamily: DIAGRAM_FONT,
+    ...diagramFonts(mermaid.mermaidAPI?.defaultConfig ?? {}),
     theme: 'dark',
     themeVariables: {
       background: '#1C1B19',
@@ -1492,14 +1511,18 @@ function drawDiagrams(): void {
       lineColor: '#837F76',
       secondaryColor: '#201F1D',
       tertiaryColor: '#201F1D',
-      fontFamily: '-apple-system, Segoe UI, Inter, sans-serif',
+      fontFamily: DIAGRAM_FONT,
     },
   });
   // Times the whole async pass, not just the call: what a reader waits for is
   // the moment the diagrams are on screen, which is when this promise settles.
+  //
+  // After the font, because mermaid measures every label before it draws the
+  // box around it, and in another typeface it would draw the wrong box.
   const doneMermaid = span('mermaid.run');
-  mermaid
-    .run({ querySelector: '.mermaid' })
+  document.fonts
+    .load(`16px ${DIAGRAM_FONT}`)
+    .then(() => mermaid.run({ querySelector: '.mermaid' }))
     .then(() => {
       doneMermaid();
       finish();

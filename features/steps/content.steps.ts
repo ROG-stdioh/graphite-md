@@ -748,32 +748,27 @@ Then<PreviewWorld>('the page allows scripts only from a nonce it issued itself',
   // the preview's own code is refused alongside the document's — a blank panel
   // with a policy that looks correct in the source.
   //
-  // Every script the *page* loads, rather than the two this used to name.
-  // Naming them made the scenario assert the composer's shape as well as the
-  // policy's: mermaid is emitted only for a document with a diagram to draw
-  // (the gate in src/webviewHtml.ts), so a document without one has no mermaid
-  // tag and this failed for a page whose policy was perfectly correct. It would
-  // also have covered a third script by neither the list nor a count.
+  // Every script of the *page's*, whether it is written into the page or linked
+  // from it, and whichever they are: mermaid's is there only for a document with
+  // a diagram to draw, so naming them would assert the composer's shape as well
+  // as the policy's.
   //
   // "The page's" is the load-bearing word, and it is read off the markup rather
   // than assumed: the page puts the rendered document inside one element, and a
-  // `<script src=…>` written in that document is the very thing the policy
-  // exists to refuse. A loop over every script with a src would demand the
-  // nonce on that one too, and fail for a page whose policy was right.
+  // `<script>` written in that document is the very thing the policy exists to
+  // refuse. A loop over every script there is would demand the nonce on that one
+  // too, and fail for a page whose policy was right.
   const root = parseHtml(page);
   const documentBody = allElements(root).find((el) => attrOf(el, 'id') === 'contentInner');
   assert.ok(documentBody, 'the page does not carry the element the document is rendered into');
   const inDocument = new Set(allElements(documentBody));
 
-  const scripts = byTag(root, 'script').filter(
-    (el) => attrOf(el, 'src') !== undefined && !inDocument.has(el)
-  );
-  assert.ok(scripts.length > 0, 'the page loads no scripts at all, so the loop below proves nothing');
+  const scripts = byTag(root, 'script').filter((el) => !inDocument.has(el));
+  assert.ok(scripts.length > 0, 'the page has no scripts at all, so the loop below proves nothing');
   for (const tag of scripts) {
-    const src = attrOf(tag, 'src') ?? '';
     assert.ok(
       (attrOf(tag, 'nonce') ?? '') === nonce,
-      `a script the page loads is not signed with the policy's nonce: ${src}`
+      `a script of the page's is not signed with the policy's nonce: ${attrOf(tag, 'src') ?? textOf(tag).slice(0, 80)}`
     );
   }
 

@@ -458,6 +458,9 @@ function run(
     documentElement: docEl,
     body: bodyEl,
     readyState: opts.readyState,
+    // Loaded already, and answered at once rather than on a later turn. See
+    // `rejectedMermaid` for why nothing here waits.
+    fonts: { load: () => ({ then: (next: () => unknown) => next() }) },
     // A getter rather than a field: `focus()` is called on the element, by code
     // that has no reference to this object, so the value has to be read at the
     // moment it is asked for.

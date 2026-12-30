@@ -180,7 +180,8 @@ async function main(): Promise<void> {
     'vendor/mermaid.min.js',
     'preview.js',
     'preview.css',
-    'vendor/katex/katex.min.css',
+    'vendor/fonts.css',
+    'vendor/katex.css',
   ];
 
   console.log('\n── media the webview loads on every reload ' + '─'.repeat(22));

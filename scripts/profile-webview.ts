@@ -371,14 +371,15 @@ async function main(): Promise<void> {
         diagrams: rendered.diagrams,
       });
 
-      // `acquireVsCodeApi` is a webview global. The bundle calls it on its first
-      // line and would throw without it, so the harness supplies the smallest
-      // stub that keeps the file running — getState returning undefined is
-      // exactly what a first-ever load returns in a real webview.
+      // `acquireVsCodeApi` is a webview global. The page calls it in its first
+      // script and would throw without it, so the harness supplies the smallest
+      // stub that keeps the page running, ahead of that script — getState
+      // returning undefined is exactly what a first-ever load returns in a real
+      // webview.
       const nonce = /nonce="([^"]+)"/.exec(built)?.[1];
       if (!nonce) throw new Error('the built page has no nonce; the stub cannot be injected');
       const stub = `<script nonce="${nonce}">window.acquireVsCodeApi=function(){return{postMessage:function(){},getState:function(){return undefined},setState:function(){}}};</script>`;
-      const firstScriptTag = `<script nonce="${nonce}" src="`;
+      const firstScriptTag = `<script nonce="${nonce}">`;
       if (!built.includes(firstScriptTag)) throw new Error('the built page has no script tag to inject before');
 
       page = built.replace(firstScriptTag, `${stub}\n${firstScriptTag}`);
