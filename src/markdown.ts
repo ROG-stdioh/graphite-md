@@ -468,7 +468,10 @@ md.renderer.rules.table_open = () => `<table class="md-table">`;
 // as a table that already had a name. It is captured rather than merely
 // matched, because replacing an id has to put that whitespace back or the new
 // attribute runs into the one before it.
-const TABLE_TAG = /<table(?=[\s/>])[^>]*>/gi;
+//
+// A comment is matched first, so that the scan steps over it whole: a table in it
+// is not on the page. `<!-->` and `<!--->` are whole comments too.
+const COMMENT_OR_TABLE_TAG = /<!--(?:-?>|[\s\S]*?-->)|<table(?=[\s/>])[^>]*>/gi;
 const TABLE_ID = /(\s)id\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
 
 // The one table in the pane that the document did not write. It is the metadata
@@ -731,6 +734,34 @@ function plainText(tokens: readonly Token[]): string {
     .join('');
 }
 
+// What a reader sees in a finished heading, which is what the outline calls it.
+// Not plainText above: that makes the anchor, by GitHub's rule.
+function shownText(tokens: readonly Token[]): string {
+  return tokens
+    .map((t) => {
+      switch (t.type) {
+        case 'text':
+        case 'text_special': // left only inside an image's description by now
+        case 'code_inline':
+        case 'math_inline':
+        case 'math_inline_double':
+          return t.content;
+        case 'image':
+          return shownText(t.children ?? []);
+        case 'softbreak':
+        case 'hardbreak':
+          return ' ';
+        default:
+          return '';
+      }
+    })
+    .join('');
+}
+
+function headingLabel(tokens: readonly Token[]): string {
+  return shownText(tokens).replace(/\s+/g, ' ').trim() || 'Untitled';
+}
+
 // What a heading's anchor is made from, read off as soon as its line has been
 // parsed. GitHub makes the anchor from the text as it was written, and the rules
 // after this one rewrite it for looks: once the typographer has drawn `--` as a
@@ -900,8 +931,9 @@ export function renderMarkdown(rawSource: string, env: RenderEnv = {}): RenderRe
     if (t.type === 'heading_open' && t.level === 0) {
       const level = Number(t.tag.slice(1)); // "h2" -> 2
       const inline = at(tokens, i + 1, 'the inline token after a heading_open');
-      const titleText = inline.content;
-      const titleHtml = md.renderer.renderInline(inline.children || [], md.options, {});
+      const titleText = headingLabel(inline.children || []);
+      // The same env as the body: the image rule asks it where a source is.
+      const titleHtml = md.renderer.renderInline(inline.children || [], md.options, env);
       i += 2; // skip inline + heading_close
 
       // The anchor is claimed first so the author-facing name wins any contest
@@ -971,8 +1003,8 @@ export function renderMarkdown(rawSource: string, env: RenderEnv = {}): RenderRe
   // prevent and is strictly worse than an id that moved.
   function collectTables(html: string, sectionLabel: string): string {
     const targets: string[] = [];
-    const scanned = html.replace(TABLE_TAG, (tag) => {
-      if (FRONT_MATTER_TABLE.test(tag)) return tag;
+    const scanned = html.replace(COMMENT_OR_TABLE_TAG, (tag) => {
+      if (tag.startsWith('<!--') || FRONT_MATTER_TABLE.test(tag)) return tag;
       const authored = authoredTableId(tag);
       const id = authored === undefined ? claimTableId() : claimId(authored);
       targets.push(id);

@@ -58,6 +58,12 @@
         "icon": "$(list-tree)"
       },
       {
+        "command": "graphiteMd.refresh",
+        "title": "Refresh Preview",
+        "category": "graphite.md",
+        "icon": "$(refresh)"
+      },
+      {
         "command": "graphiteMd.showOutput",
         "title": "Show Output",
         "category": "graphite.md",
@@ -69,6 +75,11 @@
         {
           "command": "graphiteMd.openToSide",
           "when": "editorLangId == markdown",
+          "group": "navigation"
+        },
+        {
+          "command": "graphiteMd.refresh",
+          "when": "activeWebviewPanelId == 'graphiteMd'",
           "group": "navigation"
         }
       ],
@@ -84,23 +95,30 @@
         {
           "command": "graphiteMd.toggleOutline",
           "when": "activeWebviewPanelId == 'graphiteMd' || editorLangId == markdown"
+        },
+        {
+          "command": "graphiteMd.refresh",
+          "when": "activeWebviewPanelId == 'graphiteMd' || editorLangId == markdown"
         }
       ]
     },
     "keybindings": [
       {
         "command": "graphiteMd.open",
-        "key": "ctrl+g p",
+        "key": "alt+m p",
+        "mac": "ctrl+m p",
         "when": "editorLangId == markdown"
       },
       {
         "command": "graphiteMd.openToSide",
-        "key": "ctrl+g s",
+        "key": "alt+m s",
+        "mac": "ctrl+m s",
         "when": "editorLangId == markdown"
       },
       {
         "command": "graphiteMd.toggleOutline",
-        "key": "ctrl+g o",
+        "key": "alt+m o",
+        "mac": "ctrl+m o",
         "when": "activeWebviewPanelId == 'graphiteMd' || editorLangId == markdown"
       }
     ],

@@ -31,8 +31,9 @@ const { listFiles } = require('@vscode/vsce') as typeof import('@vscode/vsce');
 
 const root = path.join(__dirname, '..');
 
-/** The prefix every binding this extension contributes must sit under — see the check at the end. */
-const OWN_CHORD = 'ctrl+g ';
+/** The prefixes every binding this extension contributes must sit under — see the check at the end. */
+const OWN_CHORD = 'alt+m ';
+const OWN_CHORD_MAC = 'ctrl+m ';
 
 // Must be in the .vsix or the extension is broken for every user. The webview
 // assets are the interesting half: they resolve against extensionUri inside the
@@ -133,7 +134,7 @@ async function main(): Promise<void> {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as {
     contributes?: {
       commands?: { command?: unknown }[];
-      keybindings?: { command?: unknown; key?: unknown }[];
+      keybindings?: { command?: unknown; key?: unknown; mac?: unknown }[];
       // Every menu is a list of entries; which menus exist is not this check's
       // business, only the command ids inside them.
       menus?: Record<string, { command?: unknown }[]>;
@@ -176,24 +177,23 @@ async function main(): Promise<void> {
 
   // And that every binding sits under the extension's own chord prefix.
   //
-  // `Ctrl+K` is VS Code's prefix for its own file and folder commands, and
-  // `Ctrl+K V` is the built-in Markdown preview's — so a binding there shadows
-  // something, and the same keys end up meaning graphite.md in one window and
-  // VS Code in the next. That is what this extension shipped. This check is the
-  // half of the fix that cannot rot: a new command with a hand-picked `Ctrl+K`
-  // binding fails here, in the fast loop, rather than in a reader's hands — and
-  // changing the prefix now takes editing this line, which is the review such a
-  // decision should get.
+  // This extension has shipped two prefixes that shadowed VS Code: `Ctrl+K`,
+  // where `Ctrl+K V` is the built-in Markdown preview's, and then `Ctrl+G`,
+  // which is Go to Line (#75). So a binding outside the chord fails here, in the
+  // fast loop, and changing the chord takes editing the two lines at the top,
+  // which is the review such a decision should get. A binding with no `mac` key
+  // fails too, because a Mac would get its `Alt+M` one.
   const keybindings = manifest.contributes?.keybindings ?? [];
+  const under = (key: unknown, chord: string): boolean => typeof key === 'string' && key.startsWith(chord);
   const strayed = keybindings
-    .filter((entry) => typeof entry.key === 'string' && !entry.key.startsWith(OWN_CHORD))
-    .map((entry) => `${String(entry.command)}: ${String(entry.key)}`);
+    .filter((entry) => !under(entry.key, OWN_CHORD) || !under(entry.mac, OWN_CHORD_MAC))
+    .map((entry) => `${String(entry.command)}: ${String(entry.key)}, mac ${String(entry.mac)}`);
   // The count guards the vacuous pass, as above: no keybindings at all would
   // satisfy the rest of this on its own.
   check(
     `every keybinding sits under the extension's own chord (${keybindings.length} bound)`,
     keybindings.length > 0 && strayed.length === 0,
-    `outside "${OWN_CHORD.trim()}", so it shadows a VS Code gesture or another extension's — add it under the chord, or change OWN_CHORD deliberately: ${strayed.join(', ')}`
+    `outside "${OWN_CHORD.trim()}" (mac: "${OWN_CHORD_MAC.trim()}"), so it shadows a VS Code gesture or another extension's — add it under the chord, or change it deliberately: ${strayed.join('; ')}`
   );
 
   const unexpected = files.filter((f) => !ALLOWED.some((p) => p.test(f))).sort();

@@ -27,7 +27,7 @@ of the document; the outline highlights where you are as you scroll.
 
 It also folds away when you want the width back — the chevron in the preview's
 top-right corner, **graphite.md: Toggle Outline** from the Command Palette, or
-`Ctrl+G O`. With the pane gone the reading column takes the whole width and
+`Alt+M O`. With the pane gone the reading column takes the whole width and
 your text re-wraps to match, and which panels you folded is remembered per
 preview.
 
@@ -96,9 +96,11 @@ highlight.js, tinted to match the graphite theme.
 
 1. Open a `.md` file.
 2. Run **graphite.md: Open Preview to the Side** from the Command Palette, or
-   press `Ctrl+G S`. `Ctrl+G P` opens the preview in the current editor group
-   instead, and `Ctrl+G O` folds the outline pane away.
-3. The preview updates live as you type.
+   press `Alt+M S` (`Ctrl+M S` on a Mac). `Alt+M P` opens the preview in the
+   current editor group instead, and `Alt+M O` folds the outline pane away.
+3. The preview updates live as you type. If the page ever looks wrong,
+   **graphite.md: Refresh Preview**, also a button in the preview's title bar,
+   builds it again.
 
 If the preview ever misbehaves, the **graphite.md** output channel is where to
 look — run **graphite.md: Show Output** from the Command Palette, or pick it
@@ -146,9 +148,6 @@ VS Code 1.134.0 or later. No other setup — everything the preview needs
   slow. It is paid once per window, not once per render, and a document without
   a diagram never loads Mermaid at all.
   ([#25](https://github.com/ROG-stdioh/graphite-md/issues/25))
-- **An image inside a heading isn't resolved.** `## The ![logo](logo.png)
-  release` shows a broken box, though the same image in a paragraph below
-  renders fine. ([#28](https://github.com/ROG-stdioh/graphite-md/issues/28))
 - Merged-cell tables (`rowspan` / `colspan`) aren't supported yet — a syntax
   for them is still being designed.
   ([#8](https://github.com/ROG-stdioh/graphite-md/issues/8))

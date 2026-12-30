@@ -784,6 +784,21 @@ Then<PreviewWorld>('the page allows scripts only from a nonce it issued itself',
   }
 });
 
+Then<PreviewWorld>("the outline's data reaches the page whole", function () {
+  const assigns = 'window.__PREVIEW_DATA__ =';
+  const script = byTag(parseHtml(this.buildPage()), 'script').find((el) => textOf(el).startsWith(assigns));
+  assert.ok(script, 'the page has no script holding the outline’s data');
+  const held = textOf(script).slice(assigns.length).replace(/;$/, '');
+  assert.ok(this.content.length > 0, 'the document has no headings, so there is nothing to lose');
+  let data: { headings?: unknown };
+  try {
+    data = JSON.parse(held) as { headings?: unknown };
+  } catch {
+    assert.fail(`the script holding the data is cut short or runs on: ${held.slice(-120)}`);
+  }
+  assert.deepStrictEqual(data.headings, this.content);
+});
+
 Then<PreviewWorld>('the page refuses every kind of content it has not named', function () {
   const defaultSrc = directive(policyIn(this.buildPage()), 'default-src');
   assert.strictEqual(

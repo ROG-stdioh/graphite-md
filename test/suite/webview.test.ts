@@ -473,6 +473,19 @@ suite('the preview, driven through its own page', () => {
     assert.strictEqual(await evaluate<string>(textOf('#graphContent .toc-row .label')), SECTION);
   });
 
+  // A form in a document must not be one a reader can send. Every render sets
+  // the webview's options again, and the first one used to leave out the line
+  // that says so, with the default being to allow forms (#78).
+  test('keeps forms switched off once a page has been rendered', async () => {
+    await preview(await openFixture(DOCUMENT));
+
+    assert.strictEqual(
+      await evaluate<boolean>(`document.defaultView.frameElement.sandbox.contains('allow-forms')`),
+      false,
+      'the frame the page is in allows forms'
+    );
+  });
+
   test('ticks a checkbox, and the document behind it changes', async () => {
     const doc = await openFixture(DOCUMENT);
     await preview(doc);
@@ -1037,6 +1050,22 @@ suite('the preview, driven through its own page', () => {
     await waitFor('an edit to reach the page', `!(${PAGE_IS_MARKED})`);
     await vscode.window.showTextDocument(other, { viewColumn: vscode.ViewColumn.One });
     await shows(other);
+  });
+
+  // Nothing has changed, so the preview would not rebuild itself. A reader asks
+  // for it when the page looks wrong, and wants to be where they were in it (#43).
+  test('rebuilds the page when asked to, and keeps the reader their place', async () => {
+    await preview(await openFixture(LONG_DOCUMENT));
+    await evaluate(scrollTo(2500));
+    // The page notes its place a frame after a scroll.
+    await pause();
+    await evaluate(MARK_PAGE);
+
+    await vscode.commands.executeCommand('graphiteMd.refresh');
+
+    await waitFor('the page to be rebuilt', `!(${PAGE_IS_MARKED}) && document.getElementById('contentPane') !== null`);
+    await settle();
+    assert.strictEqual(await evaluate<number>(SCROLL_TOP), 2500, 'the reader was moved');
   });
 
   test('comes back to its tab the way it was left', async () => {

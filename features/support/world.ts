@@ -75,9 +75,6 @@ const PAGE_STAND_IN = {
   page: 1,
   document: 'file:///doc.md',
   contentWidth: 60,
-  headings: [],
-  tables: [],
-  diagrams: [],
 };
 
 /** One outline node, flattened — see `flatten` below. */
@@ -215,6 +212,9 @@ class PreviewWorld extends World {
       remoteImages: this.remoteImages,
       animation: this.animation,
       bodyHtml: this.html,
+      headings: this.content,
+      tables: this.tables,
+      diagrams: this.diagrams,
     });
   }
 }

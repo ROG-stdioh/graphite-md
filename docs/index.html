@@ -394,7 +394,7 @@
         <li><strong>Diagrams</strong> — every diagram, same idea</li>
       </ul>
       <p>Only one view is open at a time. Click any node to soft-scroll to that part of the document; the outline highlights where you are as you scroll.</p>
-      <p>It also folds away when you want the width back — the chevron in the preview's top-right corner, <strong>graphite.md: Toggle Outline</strong> from the Command Palette, or <kbd>Ctrl</kbd>+<kbd>G</kbd> <kbd>O</kbd>. With the pane gone the reading column takes the whole width and your text re-wraps to match, and which panels you folded is remembered per preview.</p>
+      <p>It also folds away when you want the width back — the chevron in the preview's top-right corner, <strong>graphite.md: Toggle Outline</strong> from the Command Palette, or <kbd>Alt</kbd>+<kbd>M</kbd> <kbd>O</kbd>. With the pane gone the reading column takes the whole width and your text re-wraps to match, and which panels you folded is remembered per preview.</p>
 
       <h3>Front matter, as a table</h3>
       <p>A YAML block at the top of a document — a title, a date, tags — arrives as key/value rows rather than as a stray heading in the outline, the same treatment VS Code's own preview gives it. Front matter that won't parse is reported as an error block instead of half a table.</p>
@@ -435,8 +435,8 @@
       <h2>Usage</h2>
       <ol>
         <li>Open a <code>.md</code> file.</li>
-        <li>Run <strong>graphite.md: Open Preview to the Side</strong> from the Command Palette, or press <kbd>Ctrl</kbd>+<kbd>G</kbd> <kbd>S</kbd>. <kbd>Ctrl</kbd>+<kbd>G</kbd> <kbd>P</kbd> opens the preview in the current editor group instead, and <kbd>Ctrl</kbd>+<kbd>G</kbd> <kbd>O</kbd> folds the outline pane away.</li>
-        <li>The preview updates live as you type.</li>
+        <li>Run <strong>graphite.md: Open Preview to the Side</strong> from the Command Palette, or press <kbd>Alt</kbd>+<kbd>M</kbd> <kbd>S</kbd> (<kbd>Ctrl</kbd>+<kbd>M</kbd> <kbd>S</kbd> on a Mac). <kbd>Alt</kbd>+<kbd>M</kbd> <kbd>P</kbd> opens the preview in the current editor group instead, and <kbd>Alt</kbd>+<kbd>M</kbd> <kbd>O</kbd> folds the outline pane away.</li>
+        <li>The preview updates live as you type. If the page ever looks wrong, <strong>graphite.md: Refresh Preview</strong>, also a button in the preview's title bar, builds it again.</li>
       </ol>
       <p>If the preview ever misbehaves, the <strong>graphite.md</strong> output channel is where to look — run <strong>graphite.md: Show Output</strong> from the Command Palette, or pick it from the dropdown in the Output panel. It records which version you're on, every preview opened and closed, every render with how long it took and what it found, and every image the preview declined to load with the reason it declined.</p>
 
@@ -459,7 +459,6 @@
         <li>An image outside the folder you have open doesn't load, and you get an empty box rather than an error. Open a workspace of <code>docs/</code> by itself, preview <code>docs/setup.md</code>, and <code>![logo](../images/logo.png)</code> stays blank — <code>images/</code> isn't in the folder you opened. Open the parent that holds both <code>docs/</code> and <code>images/</code>, and the picture loads. VS Code's built-in Markdown preview draws the line in the same place.</li>
         <li><strong>Script in raw HTML never runs.</strong> <code>&lt;script&gt;</code>, <code>onclick=</code>, <code>&lt;iframe&gt;</code> and a posting <code>&lt;form&gt;</code> are all refused, whether they were written in the document or injected into it. That is deliberate — a preview is a reading surface, not a place a document gets to execute — and it matches VS Code's own Markdown preview. Markup still renders; only the executing parts don't.</li>
         <li><strong>The first preview opened in a window can pause for a few seconds</strong> if the document contains a diagram. The host reads and hashes the 3.18 MB Mermaid bundle to derive the version in its URL, and on a cold file cache that read is slow. It is paid once per window, not once per render, and a document without a diagram never loads Mermaid at all. (<a href="https://github.com/ROG-stdioh/graphite-md/issues/25">#25</a>)</li>
-        <li><strong>An image inside a heading isn't resolved.</strong> <code>## The ![logo](logo.png) release</code> shows a broken box, though the same image in a paragraph below renders fine. (<a href="https://github.com/ROG-stdioh/graphite-md/issues/28">#28</a>)</li>
         <li>Merged-cell tables (<code>rowspan</code> / <code>colspan</code>) aren't supported yet — a syntax for them is still being designed. (<a href="https://github.com/ROG-stdioh/graphite-md/issues/8">#8</a>)</li>
         <li>The preview doesn't follow the editor cursor, or the editor the preview. Re-rendering after an edit does preserve your scroll position, so you aren't thrown back to the top.</li>
       </ul>
@@ -479,12 +478,13 @@
       <h2>Opening the preview</h2>
       <p>With a Markdown file open, run one of these from the Command Palette (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> / <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>):</p>
       <ul>
-        <li><strong>graphite.md: Open Preview</strong> — opens in the current editor group (<kbd>Ctrl</kbd>+<kbd>G</kbd> <kbd>P</kbd>)</li>
-        <li><strong>graphite.md: Open Preview to the Side</strong> — opens beside your editor (<kbd>Ctrl</kbd>+<kbd>G</kbd> <kbd>S</kbd>)</li>
-        <li><strong>graphite.md: Toggle Outline</strong> — folds the outline pane away and back (<kbd>Ctrl</kbd>+<kbd>G</kbd> <kbd>O</kbd>)</li>
+        <li><strong>graphite.md: Open Preview</strong> — opens in the current editor group (<kbd>Alt</kbd>+<kbd>M</kbd> <kbd>P</kbd>)</li>
+        <li><strong>graphite.md: Open Preview to the Side</strong> — opens beside your editor (<kbd>Alt</kbd>+<kbd>M</kbd> <kbd>S</kbd>)</li>
+        <li><strong>graphite.md: Toggle Outline</strong> — folds the outline pane away and back (<kbd>Alt</kbd>+<kbd>M</kbd> <kbd>O</kbd>)</li>
+        <li><strong>graphite.md: Refresh Preview</strong> — builds the page again, for when it looks wrong. It is also a button in the preview's title bar.</li>
       </ul>
-      <p>The preview re-renders automatically as you edit — no manual refresh.</p>
-      <p>These are a chord of graphite.md's own because <kbd>Ctrl</kbd>+<kbd>K</kbd> <kbd>V</kbd> belongs to VS Code's built-in Markdown preview, so the same keystroke used to mean different things in different windows depending on which extension answered it.</p>
+      <p>The preview re-renders automatically as you edit, so there is nothing to refresh by hand in the ordinary run of things.</p>
+      <p>These are a chord of graphite.md's own, so that they shadow nothing: <kbd>Ctrl</kbd>+<kbd>K</kbd> <kbd>V</kbd> belongs to VS Code's built-in Markdown preview, and <kbd>Ctrl</kbd>+<kbd>G</kbd>, which they used to start with, is Go to Line.</p>
 
       <h2>Collapsing sections</h2>
       <p>Click any heading (or its chevron, hanging in the left margin) to collapse everything under it. Click again to reopen. This only affects what's shown in the reading pane — it doesn't touch your source file.</p>
@@ -497,7 +497,7 @@
         <li><strong>Diagrams</strong> — a flat list of every Mermaid diagram.</li>
       </ul>
       <p>Clicking any node soft-scrolls the reading pane to that spot, opens any collapsed parent sections needed to reveal it (siblings stay untouched), and briefly pulses the node so you can confirm where you landed.</p>
-      <p><strong>The pane folds away.</strong> The chevron in the preview's top-right corner hides it and brings it back, and <strong>graphite.md: Toggle Outline</strong> (<kbd>Ctrl</kbd>+<kbd>G</kbd> <kbd>O</kbd>) does the same from the keyboard. With the pane gone the reading column takes the whole width, so the measure grows and your text re-wraps to match; the fold is remembered per preview panel, which is why editing — and the re-render that follows — doesn't spring it open again. If an animated fold re-wrapping the text under you is worse than the width is worth, turn off <code>graphiteMd.animation</code>.</p>
+      <p><strong>The pane folds away.</strong> The chevron in the preview's top-right corner hides it and brings it back, and <strong>graphite.md: Toggle Outline</strong> (<kbd>Alt</kbd>+<kbd>M</kbd> <kbd>O</kbd>) does the same from the keyboard. With the pane gone the reading column takes the whole width, so the measure grows and your text re-wraps to match; the fold is remembered per preview panel, which is why editing — and the re-render that follows — doesn't spring it open again. If an animated fold re-wrapping the text under you is worse than the width is worth, turn off <code>graphiteMd.animation</code>.</p>
       <p>Front matter is read here too: a YAML block at the top of a document arrives as a table rather than as a stray heading above your first section, and one that won't parse is reported as an error block instead of half a table.</p>
 
       <figure class="outline-figure">
@@ -619,11 +619,11 @@ const answer: number = 42;
       <h2>Keyboard shortcuts</h2>
       <table>
         <tr><th>Action</th><th>Key</th></tr>
-        <tr><td>Open the preview in this group</td><td><kbd>Ctrl</kbd>+<kbd>G</kbd> <kbd>P</kbd></td></tr>
-        <tr><td>Open the preview to the side</td><td><kbd>Ctrl</kbd>+<kbd>G</kbd> <kbd>S</kbd></td></tr>
-        <tr><td>Fold the outline away and back</td><td><kbd>Ctrl</kbd>+<kbd>G</kbd> <kbd>O</kbd></td></tr>
+        <tr><td>Open the preview in this group</td><td><kbd>Alt</kbd>+<kbd>M</kbd> <kbd>P</kbd></td></tr>
+        <tr><td>Open the preview to the side</td><td><kbd>Alt</kbd>+<kbd>M</kbd> <kbd>S</kbd></td></tr>
+        <tr><td>Fold the outline away and back</td><td><kbd>Alt</kbd>+<kbd>M</kbd> <kbd>O</kbd></td></tr>
       </table>
-      <p>These work on every platform — <kbd>Ctrl</kbd>, not <kbd>Cmd</kbd>, on macOS — because they are graphite.md's own chord rather than a VS Code default. Every binding is rebindable in Keyboard Shortcuts, where the commands are listed under <code>graphiteMd.*</code>.</p>
+      <p>On a Mac each one starts with <kbd>Ctrl</kbd>+<kbd>M</kbd> rather than <kbd>Alt</kbd>+<kbd>M</kbd>. Either way, nothing VS Code binds by default is shadowed. Every binding is rebindable in Keyboard Shortcuts, where the commands are listed under <code>graphiteMd.*</code>.</p>
     </div>
 
     <!-- ============================ GALLERY TAB ============================ -->

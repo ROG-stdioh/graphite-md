@@ -30,6 +30,20 @@ Feature: Rendering someone else's document
     Then the onclick attribute is passed through as markup
     And the page allows scripts only from a nonce it issued itself
 
+  # The outline's data is written into the page as a script, headings and all, and
+  # a browser ends a script at the first `</script>` it meets. This emptied the
+  # outline and printed the rest of the data on the page (#78). The second heading
+  # does the opposite: it hides the script's own end.
+  Scenario: A heading about script tags does not break the page's own script
+    Given a markdown document:
+      """
+      ## How to write `</script>`
+
+      ## How to write `<!-- <script>`
+      """
+    When the preview renders it
+    Then the outline's data reaches the page whole
+
   # The policy signs the page's own scripts and nothing else. A `<script src>`
   # the document itself loads is refused by the same directive that lets the
   # preview run — and it is the case that keeps the check above honest, because

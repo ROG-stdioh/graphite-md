@@ -67,3 +67,61 @@ Feature: Tables
       | column | align |
       | a      | none  |
       | b      | none  |
+
+  # A table in an HTML comment is not on the page, so the pane has nothing to
+  # list for it, and the numbering starts at the first table a reader can see.
+  # The comment itself reaches the page exactly as it was written (#78).
+  Scenario: A table commented out on lines of its own is not listed
+    Given a markdown document:
+      """
+      ## Costs
+
+      <!--
+      <table><tr><td>old</td></tr></table>
+      -->
+
+      | Stage | Cost |
+      |-------|------|
+      | parse | 5 ms |
+      """
+    When the preview renders it
+    Then the tables read:
+      | table | target  |
+      | Costs | table-1 |
+    And the comment saying "<table><tr><td>old</td></tr></table>" reaches the page as a real comment
+
+  Scenario: A table commented out in the middle of a paragraph is not listed
+    Given a markdown document:
+      """
+      ## Costs
+
+      The old figures <!-- <table id="totals"><tr><td>1</td></tr></table> --> are gone.
+
+      | Stage | Cost |
+      |-------|------|
+      | parse | 5 ms |
+      """
+    When the preview renders it
+    Then the tables read:
+      | table | target  |
+      | Costs | table-1 |
+    And the comment saying '<table id="totals"><tr>' reaches the page as a real comment
+    And the preview shows the text "The old figures"
+
+  Scenario: An empty comment does not hide the table after it
+    Given a markdown document:
+      """
+      ## Costs
+
+      <!-->
+
+      | Stage | Cost |
+      |-------|------|
+      | parse | 5 ms |
+
+      <!-- end of the figures -->
+      """
+    When the preview renders it
+    Then the tables read:
+      | table | target  |
+      | Costs | table-1 |

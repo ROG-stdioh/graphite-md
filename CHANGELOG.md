@@ -7,8 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **graphite.md: Refresh Preview**, in the Command Palette and as a button in the
+  preview's title bar. It builds the page again and keeps your place, for a page
+  that looks wrong. ([#43](https://github.com/ROG-stdioh/graphite-md/issues/43))
+
 ### Changed
 
+- **The shortcuts start with `Alt+M`.** `Alt+M P` opens the preview, `Alt+M S`
+  opens it to the side and `Alt+M O` folds the outline. On a Mac they start with
+  `Ctrl+M`. The old ones took `Ctrl+G` away from Go to Line in Markdown files, and
+  it works there again.
+  ([#75](https://github.com/ROG-stdioh/graphite-md/issues/75))
 - **The preview is set in DM Sans and DM Mono, and nothing else.** It used to
   take whichever serif your machine had for text, the system's sans for tables
   and the outline, and a third face for code. Both fonts come with the
@@ -62,6 +73,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a table or a diagram in the outline, which used to scroll to nothing if the
   section was folded.
   ([#77](https://github.com/ROG-stdioh/graphite-md/issues/77))
+- **A picture in a heading shows**, and so does one in the title.
+  ([#28](https://github.com/ROG-stdioh/graphite-md/issues/28))
+- **The outline lists a heading as it reads on the page**, without its Markdown
+  symbols and link addresses. Tables and diagrams are named the same way.
+  ([#78](https://github.com/ROG-stdioh/graphite-md/issues/78))
+- **A heading that says `</script>` no longer empties the outline.**
+  ([#78](https://github.com/ROG-stdioh/graphite-md/issues/78))
+- **A table inside an HTML comment is no longer listed** in the Tables view.
+  ([#78](https://github.com/ROG-stdioh/graphite-md/issues/78))
+- **Forms written in a document stay switched off** after the first render.
+  ([#78](https://github.com/ROG-stdioh/graphite-md/issues/78))
 
 ## [0.3.0] - 2026-10-05
 
