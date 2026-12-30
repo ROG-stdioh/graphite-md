@@ -45,8 +45,9 @@ const REQUIRED = [
   'media/preview.js', // the webview bundle
   'media/preview.css', // the webview stylesheet
   'media/vendor/mermaid.min.js', // diagrams
-  'media/vendor/katex/katex.min.css', // math, server-rendered to KaTeX HTML
-  'media/vendor/katex/fonts/KaTeX_Main-Regular.woff2', // ...which needs its fonts
+  'media/vendor/fonts.css', // DM Sans and DM Mono, inside the stylesheet
+  'media/vendor/katex.css', // math, server-rendered to KaTeX HTML, and its fonts
+  'media/vendor/fonts-license.txt', // the licenses of both, which have to go where the fonts go
   'icon.png',
   'README.md',
   'CHANGELOG.md',
@@ -64,9 +65,11 @@ const ALLOWED = [
   /^out\/extension\.js$/,
   // The webview's own bundle and hand-written stylesheet.
   /^media\/(preview\.js|preview\.css)$/,
-  // KaTeX CSS + fonts and mermaid.min.js, copied out of node_modules by
+  // The fonts, KaTeX's styles and mermaid, copied out of node_modules by
   // scripts/copy-assets.ts. The webview's CSP blocks a CDN, so these must ship.
-  /^media\/vendor\//,
+  // By name, because the folder is generated and an old build can leave things
+  // in it.
+  /^media\/vendor\/(fonts\.css|katex\.css|fonts-license\.txt|mermaid\.min\.js)$/,
   // Screenshots the README embeds; the Marketplace renders them out of the .vsix.
   /^images\//,
 ];

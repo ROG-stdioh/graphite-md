@@ -10,7 +10,7 @@
  * image sources.
  */
 import * as path from 'path';
-import { contentVersion } from './mediaVersion';
+import { contentVersion, mediaText } from './mediaVersion';
 import type { PreviewData, TocNode } from './shared/protocol';
 
 export interface WebviewHtmlOptions {
@@ -25,6 +25,10 @@ export interface WebviewHtmlOptions {
   contentWidth: number;
   /** Whether the `graphiteMd.animation` setting is on — see the body below. */
   animation: boolean;
+  /** The page's number and the document's URI, as text — see PreviewData. */
+  page: number;
+  document: string;
+  fragment?: string | undefined;
   bodyHtml: string;
   headings: TocNode[];
   tables: TocNode[];
@@ -32,19 +36,17 @@ export interface WebviewHtmlOptions {
 }
 
 export function buildWebviewHtml(options: WebviewHtmlOptions): string {
-  // Every media URL in the template below is built here, and that is the point:
-  // the version is not a step a caller can forget, because there is no way to
-  // name a media file in this page that does not come through this function.
-  // Adding a fifth script is stamped by construction — which is the property
-  // the hand-maintained constant never had.
+  // Everything the page is drawn with is written into it: styles, fonts and
+  // preview.js.
   //
-  // One version per file rather than one for the set, because that is how they
-  // are cached: preview.css and preview.js are separate entries, and a change
-  // to one has no business refetching the other.
-  const mediaUrl = (relPath: string): string => {
-    const absPath = path.join(options.mediaDir, relPath);
-    return `${options.toWebviewUri(absPath)}?v=${contentVersion(absPath)}`;
-  };
+  // VS Code shows a new page when it has loaded, or 200 ms after writing it,
+  // whichever is first. Anything the page links is fetched through VS Code's own
+  // window, and when that is busy, 200 ms is not enough. What was shown then was
+  // whatever had arrived. Filmed after edits with the CPU slowed 4x: the top of
+  // the document beside an empty outline, because preview.js was still on its way,
+  // and earlier a page with no styles at all. A page that links nothing has run
+  // its script before VS Code gets a turn to show it.
+  const written = (relPath: string): string => mediaText(path.join(options.mediaDir, relPath));
 
   // One nonce for the page, shared by the CSP and every script tag the page
   // carries, the boot guard below included. A second call would generate a
@@ -72,7 +74,9 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
     imgSrc,
     mediaSrc,
     `style-src ${options.cspSource} 'unsafe-inline'`,
-    `font-src ${options.cspSource}`,
+    // `data:` is the preview's own fonts, which are inside its stylesheets rather
+    // than beside them. scripts/copy-assets.ts has the reason.
+    `font-src ${options.cspSource} data:`,
     // Nonce, and only a nonce. There is no `'unsafe-inline'` here and there
     // must never be one: with raw HTML rendering, an inline `<script>` or an
     // `onclick=` attribute is markup an author can now write, and this
@@ -89,6 +93,9 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
   ].join('; ');
 
   const initialData: PreviewData = {
+    page: options.page,
+    document: options.document,
+    fragment: options.fragment,
     headings: options.headings,
     tables: options.tables,
     diagrams: options.diagrams,
@@ -107,40 +114,87 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
   //
   // Nothing in the page can size the frame it lives in, and the host has nothing
   // to wait for — the panel is already visible when it is created — so the page
-  // waits instead. `.booting` hides the shell, and comes off the moment the
-  // viewport is anything but that default. That resize is the panel's arrival,
-  // and it is the ordinary case. A panel that really is 300x150 sends no resize
-  // at all, so `load` is the second way out: a page that has finished loading
-  // and still has no size is as sized as it is going to get.
+  // waits instead. It hides itself at exactly that size, and shows itself at any
+  // other.
   //
-  // The normal case never hides anything. This runs while the head is being
-  // parsed — before the body exists, so before anything has been painted — and a
-  // page born at its real size, which is what the test editor always produces,
-  // takes the class off in the same task it put it on.
+  // It happens again each time a hidden preview is shown (#72): VS Code 1.134
+  // hands the frame back at 300x150 and sizes it about a tenth of a second
+  // later. So the page also stays laid out at the last real size it had. Nothing
+  // re-wraps, and the reader's place is where they left it.
+  //
+  // The hiding is a media query in preview.css and not a class this script puts
+  // on. A page that was hidden is painted at its new size before any script in
+  // it hears of a resize — filmed, with the first version of this fix in: the
+  // miniature, then the page hiding itself. The stylesheet has no such gap. What
+  // is left for the script is what CSS cannot know. It records each real size,
+  // ahead of being needed. And it lets go, with `.sized`, of a panel that really
+  // is 300x150: once it has loaded, or after a second or so when the page has
+  // been a real size before. That wait is counted in drawn frames, because a
+  // hidden page draws none and must not use it up.
+  //
+  // The same script keeps this page from standing in the way of the next one.
+  // VS Code swaps a new page in when it loads, or 200 ms after writing it,
+  // whichever is first, and every page shares the one timer. A page shown by the
+  // timer still has its load event to come. If that arrives once the next page
+  // has been written, it cancels the next page's timer, and the next page, fully
+  // loaded, is never shown: the preview stays on the previous file, or on the
+  // text from before the last edit. Measured at up to 5 switches in 15, leaving
+  // a document with large pictures in it. A page that is on screen has no more
+  // use for that event, so it stops there. Being on screen is what `shown` says,
+  // and this listener comes ahead of VS Code's because this script runs while
+  // the page is still being written.
+  //
+  // And it folds the outline away, for a reader who had it folded on the page
+  // before this one. preview.js draws the fold, but only after it has measured
+  // the page, and by then the pane had been laid out open. So every new page
+  // opened it and slid it shut again (#72). A class on the root is there before
+  // the pane is. preview.js takes over from it, and needs the same API object to
+  // do so, because VS Code hands that out once per page.
   //
   // Inline rather than a file in media/, and it has to stay that way: a script
-  // with a `src` is fetched, and a fetched script arrives after the first paint
-  // it exists to prevent.
+  // with a `src` is fetched, and a fetched script could miss a size.
   const bootGuard = `(function () {
   var root = document.documentElement;
-  // Chromium's layout, in CSS pixels, for a replaced element never given a size.
-  var UNSIZED_W = 300, UNSIZED_H = 150;
-  function sized() { return window.innerWidth !== UNSIZED_W || window.innerHeight !== UNSIZED_H; }
-  function show() {
-    root.classList.remove('booting');
-    window.removeEventListener('resize', onResize);
-    window.removeEventListener('load', show);
+  var api = window.graphiteApi = acquireVsCodeApi();
+  var state = api.getState();
+  if (state && state.outlineCollapsed === true) root.classList.add('outline-collapsed');
+
+  var seen = false, shown = false, left = 0;
+  function letGo() { root.classList.add('sized'); }
+  function tick() {
+    if (left === 0) return;
+    left -= 1;
+    if (left === 0) letGo();
+    else requestAnimationFrame(tick);
   }
-  function onResize() { if (sized()) show(); }
-  root.classList.add('booting');
-  if (sized()) show();
-  else {
-    window.addEventListener('resize', onResize);
-    window.addEventListener('load', show);
+  function measure() {
+    root.classList.remove('sized');
+    // Chromium's layout, in CSS pixels, for a replaced element never given a
+    // size. The media query in preview.css names the same two numbers.
+    if (window.innerWidth === 300 && window.innerHeight === 150) {
+      if (!seen) return;
+      if (left === 0) requestAnimationFrame(tick);
+      left = 90;
+      return;
+    }
+    seen = true;
+    left = 0;
+    root.style.setProperty('--held-width', window.innerWidth + 'px');
+    root.style.setProperty('--held-height', window.innerHeight + 'px');
   }
+  window.addEventListener('message', function (event) {
+    if (event.data && event.data.type === 'shown') shown = true;
+  });
+  window.addEventListener('load', function (event) {
+    if (!seen) letGo();
+    if (shown) event.stopImmediatePropagation();
+  });
+  window.addEventListener('resize', measure);
+  measure();
 })();`;
 
-  // mermaid is emitted only when the document has a diagram to draw.
+  // mermaid is the one file the page still links, and only when the document has a
+  // diagram to draw.
   //
   // It is 3.18 MB of JavaScript, and the page parses and executes it on every
   // load — measured on this machine at 164 ms of a 169 ms reload, which makes it
@@ -156,25 +210,30 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
   // side that knows which one it built, and the webview reports the second to
   // the Output Channel. That is the whole reason the decision lives here rather
   // than being left to a runtime check in the page.
+  //
+  // It is the last script, after preview.js, because it is the slow one and
+  // nothing on the page waits for it but the diagrams (#72).
+  //
+  // The version is what keeps an upgrade from running the previous release's copy
+  // out of the webview's cache. See src/mediaVersion.ts.
+  const mermaid = path.join(options.mediaDir, 'vendor/mermaid.min.js');
   const mermaidTag =
     options.diagrams.length === 0
       ? ''
-      : `  <script nonce="${nonce}" src="${mediaUrl('vendor/mermaid.min.js')}"></script>\n`;
+      : `  <script nonce="${nonce}" src="${options.toWebviewUri(mermaid)}?v=${contentVersion(mermaid)}"></script>\n`;
 
-  // The KaTeX stylesheet is the one media file whose own dependencies are not
-  // versioned here: its 60 `url(fonts/…)` references resolve against the
-  // stylesheet's URL but do not inherit its query string, so a `?v=` on this
-  // link would leave every font file cached under its old name.
-  // scripts/copy-assets.ts bakes a version of the font set into the copied CSS
-  // instead, which is what closes that loop — see its comment for the chain.
+  // KaTeX's stylesheet is 360 KB with its fonts in it, so a page has it only when
+  // there is math on it. It comes first, because preview.css restyles it.
+  const hasMath = options.bodyHtml.includes('class="katex');
+  const styles = [...(hasMath ? ['vendor/katex.css'] : []), 'vendor/fonts.css', 'preview.css'].map(written).join('\n');
+
   return /* html */ `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
 <script nonce="${nonce}">${bootGuard}</script>
-<link rel="stylesheet" href="${mediaUrl('vendor/katex/katex.min.css')}">
-<link rel="stylesheet" href="${mediaUrl('preview.css')}">
+<style>${styles}</style>
 </head>
 <body style="--content-width:${options.contentWidth}%" data-anim="${options.animation ? 'smooth' : 'instant'}">
   <div class="shell">
@@ -212,8 +271,8 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
   </div>
 
   <script nonce="${nonce}">window.__PREVIEW_DATA__ = ${JSON.stringify(initialData)};</script>
-${mermaidTag}  <script nonce="${nonce}" src="${mediaUrl('preview.js')}"></script>
-</body>
+  <script nonce="${nonce}">${written('preview.js')}</script>
+${mermaidTag}</body>
 </html>`;
 }
 

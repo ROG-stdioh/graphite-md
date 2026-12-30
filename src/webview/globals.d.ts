@@ -24,11 +24,19 @@ interface VsCodeApi {
 declare function acquireVsCodeApi(): VsCodeApi;
 
 interface MermaidApi {
+  /** Mermaid's settings before anybody has changed one, a section for each kind of diagram. */
+  mermaidAPI?: { defaultConfig: Record<string, unknown> };
   initialize(config: Record<string, unknown>): void;
   run(options: { querySelector: string }): Promise<unknown>;
 }
 
 interface Window {
+  /**
+   * The object `acquireVsCodeApi` returned to the inline script in the page's
+   * head, which gets there first and may only be the one caller. Absent where
+   * that script did not run, which is under the check scripts.
+   */
+  graphiteApi?: VsCodeApi;
   /** Injected by the host's HTML template, ahead of this bundle. */
   __PREVIEW_DATA__?: unknown;
   /**

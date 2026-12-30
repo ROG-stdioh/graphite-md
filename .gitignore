@@ -22,3 +22,4 @@ scripts/*.log*
 # Also in .vscodeignore: vsce packages what is on disk, not what is in git, so
 # ignoring it here would not keep it out of the .vsix.
 ROADMAP.md
+STATUS.md

@@ -1,7 +1,10 @@
-// Asserts that every file the preview page loads is requested at a URL that
-// changes when that file does.
+// Asserts that the preview page carries what it is drawn with, and that the one
+// file it still links is requested at a URL that changes when that file does.
 //
-// The failure this covers has no symptom inside the editor. VS Code's webview
+// The first half is what keeps a busy editor from showing a page before its
+// script or its styles have arrived. See src/webviewHtml.ts.
+//
+// The failure the second half covers has no symptom inside the editor. VS Code's webview
 // serves a cached copy of an asset across panel reopens, so an extension that
 // ships new code can go on running the previous release's code — silently, for
 // the users who upgraded, which is the worst audience available to fail. No
@@ -16,8 +19,9 @@
 // scripts/render-check.ts bundles the renderer: the page under test has to be
 // built by the module the extension builds it with.
 //
-// Needs `npm run build` first for the KaTeX half — media/vendor/ is copied out
-// of node_modules, not committed. Run: node scripts/media-version-check.ts
+// Needs `npm run build` first — media/preview.js is generated and media/vendor/
+// is copied out of node_modules, neither committed. Run: node
+// scripts/media-version-check.ts
 //
 // `require` rather than `import` keeps this file CommonJS, which is what lets
 // Node run it directly; the cast reattaches the module type @types/node widens
@@ -32,23 +36,22 @@ const root = path.join(__dirname, '..');
 const bundle = path.join(root, 'out', 'webview-html.bundle.js');
 const mediaDir = path.join(root, 'media');
 
-// Every file the page can load. Kept as a list rather than derived, because the
-// per-file assertion below — that each URL carries the version of the file it
-// names, and not some other file's — needs to know which file each one is. A
-// fifth media file therefore fails the count check until it is named here, which
-// is the point: it is the moment someone has to say what the page loads.
-//
-// mermaid is on the list but not in every page — it is emitted only for a
-// document that has a diagram to draw, and the gate is asserted further down.
-// The list is what the page can load, and the checks below say when.
-const LOADED = ['preview.css', 'preview.js', 'vendor/katex/katex.min.css', 'vendor/mermaid.min.js'];
+// The one file the page links, and only for a document that has a diagram to
+// draw. A second one fails the first check below, and it should: whatever the
+// page links, it can be shown without.
+const LINKED = 'vendor/mermaid.min.js';
+
+/** What every page carries inside it. */
+const WRITTEN_IN = ['preview.js', 'preview.css', 'vendor/fonts.css'];
+
+/** What a page with math on it carries as well. Most of it is KaTeX's fonts. */
+const MATH_STYLES = 'vendor/katex.css';
 
 /** An outline node, named for the one the build below is handed. */
 type TocNode = import('../src/shared/protocol').TocNode;
 
 // A document that has a diagram, because that is the only kind that loads
-// mermaid. Everything else in the page is identical either way, which is what
-// lets the checks further down compare the two builds field for field.
+// mermaid.
 const A_DIAGRAM: TocNode[] = [{ label: 'Diagram', target: 'diagram-1' }];
 
 async function main(): Promise<void> {
@@ -77,7 +80,11 @@ async function main(): Promise<void> {
 
   // The stand-in URI keeps the path it was handed, so the assertions can see
   // which file each URL names without an editor in the room.
-  const build = (dir: string, diagrams: TocNode[] = A_DIAGRAM): { html: string; asked: string[] } => {
+  const build = (
+    dir: string,
+    diagrams: TocNode[] = A_DIAGRAM,
+    bodyHtml = '<p>body</p>'
+  ): { html: string; asked: string[] } => {
     const asked: string[] = [];
     const html = buildWebviewHtml({
       mediaDir: dir,
@@ -90,7 +97,9 @@ async function main(): Promise<void> {
       remoteImages: false,
       contentWidth: 60,
       animation: true,
-      bodyHtml: '<p>body</p>',
+      page: 1,
+      document: 'file:///doc.md',
+      bodyHtml,
       headings: [],
       tables: [],
       diagrams,
@@ -103,39 +112,72 @@ async function main(): Promise<void> {
   const digestOf = (absPath: string): string =>
     crypto.createHash('sha256').update(fs.readFileSync(absPath)).digest('hex').slice(0, 12);
 
-  const versionOf = (html: string, file: string): string =>
-    new RegExp(`https://webview\\.test/${file.replace(/\./g, '\\.')}\\?v=([^"&]*)`).exec(html)?.[1] ?? '';
+  const versionOf = (html: string): string => /mermaid\.min\.js\?v=([^"&]*)/.exec(html)?.[1] ?? '';
+
+  // Read here for the same reason. Empty for a file that is not there, which no
+  // page contains.
+  const textOf = (dir: string, file: string): string => {
+    const absPath = path.join(dir, file);
+    return fs.existsSync(absPath) ? fs.readFileSync(absPath, 'utf8') : '';
+  };
+  const carries = (html: string, dir: string, file: string): boolean => {
+    const text = textOf(dir, file);
+    return text !== '' && html.includes(text);
+  };
 
   // ---- the page, against the real media directory ---------------------------
   const real = build(mediaDir);
 
   check(
-    `the page loads exactly the ${LOADED.length} expected media files`,
-    real.asked.length === LOADED.length && LOADED.every((f) => real.asked.includes(f)),
-    `asked for: ${real.asked.join(', ')} — if a media file was added, name it in LOADED`
+    `the page links one media file, ${LINKED}`,
+    real.asked.length === 1 && real.asked[0] === LINKED,
+    `asked for: ${real.asked.join(', ')} — write a file into the page instead of linking it, or the page can be shown before the file is there`
+  );
+  check(
+    `${LINKED} is versioned by its own contents`,
+    fs.existsSync(path.join(mediaDir, LINKED)) && versionOf(real.html) === digestOf(path.join(mediaDir, LINKED)),
+    'missing, or requested at a version that is not its own — run `npm run build` first'
+  );
+  // The check the two above cannot make: a file added to the template without
+  // going through `toWebviewUri` would not appear in `asked` — but it would
+  // still be a URL in the page.
+  const urls = [...real.html.matchAll(/(?:href|src)="([^"]*)"/g)].map((m) => m[1] ?? '');
+  check(`there is no other URL in the page (${urls.length} found)`, urls.length === 1, urls.join(', '));
+
+  for (const file of WRITTEN_IN) {
+    check(`${file} is in the page, whole`, carries(real.html, mediaDir, file), 'missing — run `npm run build` first');
+  }
+  // Either of these would end the script early, or keep it from ending, and the
+  // rest of it would be printed on the page as text.
+  check(
+    'preview.js holds nothing that a page cannot carry',
+    !/<\/script|<!--/i.test(textOf(mediaDir, 'preview.js')),
+    'it contains `</script` or `<!--`, which mean something to the HTML parser inside a script'
   );
 
-  for (const file of LOADED) {
-    const absPath = path.join(mediaDir, file);
-    if (!fs.existsSync(absPath)) {
-      check(`${file} is versioned by its own contents`, false, 'missing — run `npm run build` first');
-      continue;
-    }
+  // ---- no font is fetched ---------------------------------------------------
+  // A font in a file of its own arrives after the page has been drawn, and the
+  // page is drawn again after every edit. The count matters as much as the
+  // assertion: a stylesheet that named no font at all would satisfy it.
+  for (const file of ['preview.css', 'vendor/fonts.css', MATH_STYLES]) {
+    const css = textOf(mediaDir, file);
+    const fonts = css.match(/@font-face/g)?.length ?? 0;
+    const sources = [...css.matchAll(/url\(([^)]{0,40})/g)].map((m) => m[1] ?? '');
     check(
-      `${file} is versioned by its own contents`,
-      versionOf(real.html, file) === digestOf(absPath),
-      `page says "${versionOf(real.html, file)}", file hashes to "${digestOf(absPath)}"`
+      `${file} asks for nothing outside itself (${fonts} fonts)`,
+      sources.length === fonts && sources.every((source) => source.startsWith('data:font/woff2;base64,')) &&
+        (file === 'preview.css') === (fonts === 0),
+      sources.filter((source) => !source.startsWith('data:')).slice(0, 3).join(', ')
     );
   }
 
-  // The check the four above cannot make: a *fifth* file added to the template
-  // without going through the versioning helper would not appear in `asked` and
-  // has no entry in LOADED — but it would still be a URL in the page.
-  const urls = [...real.html.matchAll(/(?:href|src)="([^"]*)"/g)].map((m) => m[1] ?? '');
+  // ---- math is paid for by the pages that have some -------------------------
+  const math = '<p>so <eq><span class="katex">x</span></eq></p>';
+  check('a page with math on it carries the math styles', carries(build(mediaDir, [], math).html, mediaDir, MATH_STYLES));
   check(
-    `every URL in the page carries a version (${urls.length} found)`,
-    urls.length > 0 && urls.every((u) => u.includes('?v=')),
-    `unversioned: ${urls.filter((u) => !u.includes('?v=')).join(', ')}`
+    'a page with none does not',
+    !carries(real.html, mediaDir, MATH_STYLES),
+    'they are 360 KB, and a page is sent again after every edit'
   );
 
   // ---- mermaid is loaded only when there is a diagram to draw ---------------
@@ -146,111 +188,60 @@ async function main(): Promise<void> {
   // majority that hold no diagram at all. A tag that is present and merely
   // unused costs exactly the same as one that is used, so the check has to be on
   // the tag rather than on the work.
-  const withDiagram = build(mediaDir);
   const withoutDiagram = build(mediaDir, []);
   check(
-    'a document with a diagram loads mermaid',
-    withDiagram.asked.includes('vendor/mermaid.min.js')
-  );
-  check(
     'a document with no diagram loads no mermaid at all',
-    !withoutDiagram.asked.includes('vendor/mermaid.min.js') &&
-      !withoutDiagram.html.includes('mermaid.min.js'),
+    withoutDiagram.asked.length === 0 && !/(?:href|src)="/.test(withoutDiagram.html),
     'a script tag left in the page costs the download and the parse whether or not it is ever called'
   );
   // The gate has to be a removal and not a rewrite: a page that dropped mermaid
-  // by also dropping the version off something else would pass the two checks
-  // above and break the caching they exist to protect.
+  // by also dropping its own script would pass the check above.
   check(
-    'gating mermaid leaves the rest of the page untouched',
-    LOADED.filter((f) => f !== 'vendor/mermaid.min.js').every(
-      (f) => versionOf(withoutDiagram.html, f) === versionOf(withDiagram.html, f)
-    ),
-    'the gate is meant to remove one script tag and change nothing else'
-  );
-  const withoutUrls = [...withoutDiagram.html.matchAll(/(?:href|src)="([^"]*)"/g)].map((m) => m[1] ?? '');
-  check(
-    `the diagram-less page is the same page minus one URL (${withoutUrls.length} found)`,
-    withoutUrls.length === urls.length - 1 && withoutUrls.every((u) => u.includes('?v='))
+    'gating mermaid leaves the rest of the page where it was',
+    WRITTEN_IN.every((file) => carries(withoutDiagram.html, mediaDir, file))
   );
 
-  // ---- a version that follows the file, not the path ------------------------
-  // Driven through the same builder on purpose: a version cached on the path
-  // alone would return the stale value on the rewrite below and still pass
-  // every check above.
+  // ---- a page that follows its files, not their names -----------------------
+  // Driven through the same builder on purpose: anything remembered by path alone
+  // would come back stale on the rewrites below and still pass every check above.
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'graphite-md-media-'));
   try {
-    for (const file of LOADED) {
+    for (const file of [LINKED, ...WRITTEN_IN]) {
       const dest = path.join(scratch, file);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.copyFileSync(path.join(mediaDir, file), dest);
     }
-
-    const copied = build(scratch);
     check(
       'the same bytes version the same wherever they sit',
-      // Per file, not the whole document: the page carries a fresh nonce on
-      // every build, so two builds of it are never equal — and the nonce says
-      // nothing about versions either way.
-      LOADED.every((f) => versionOf(copied.html, f) === versionOf(real.html, f)),
+      versionOf(build(scratch).html) === versionOf(real.html),
       'the version is meant to be derived from the contents, not from the path'
     );
 
     // A different length, so this holds on a filesystem whose timestamps are
     // too coarse to separate two writes inside one tick — the size is the
     // signal that survives everywhere.
-    const target = path.join(scratch, 'preview.js');
-    fs.appendFileSync(target, '\n// changed\n');
+    for (const file of [LINKED, ...WRITTEN_IN]) fs.appendFileSync(path.join(scratch, file), '\n/* rewritten */\n');
     const rewritten = build(scratch);
     check(
-      'rewriting one file re-versions that file',
-      versionOf(rewritten.html, 'preview.js') === digestOf(target) &&
-        versionOf(rewritten.html, 'preview.js') !== versionOf(real.html, 'preview.js'),
+      'rewriting mermaid re-versions it',
+      versionOf(rewritten.html) === digestOf(path.join(scratch, LINKED)) && versionOf(rewritten.html) !== versionOf(real.html),
       'a version that did not move would serve the previous bundle to everyone who upgrades'
     );
     check(
-      '...and leaves the other three where they were',
-      LOADED.filter((f) => f !== 'preview.js').every(
-        (f) => versionOf(rewritten.html, f) === versionOf(real.html, f)
-      ),
-      'a change to one file must not refetch the rest'
+      'a file the page carries is carried as it is now',
+      WRITTEN_IN.every((file) => carries(rewritten.html, scratch, file)),
+      'a panel opened after a build would be running the code from before it'
     );
 
-    fs.rmSync(path.join(scratch, 'preview.css'));
+    for (const file of [LINKED, ...WRITTEN_IN]) fs.rmSync(path.join(scratch, file));
     const missing = build(scratch);
     check(
-      'a media file that cannot be read does not break the page',
-      missing.html.includes('preview.css?v=0') &&
-        // Against the tree as it stood a moment ago, not `real`: preview.js
-        // was rewritten above, so `real` is no longer this tree's baseline.
-        LOADED.filter((f) => f !== 'preview.css').every(
-          (f) => versionOf(missing.html, f) === versionOf(rewritten.html, f)
-        ),
+      'media files that cannot be read do not break the page',
+      versionOf(missing.html) === '0' && missing.html.includes('<p>body</p>'),
       'the HTML is built outside the try/catch that renders the error page, so a throw here is a blank panel'
     );
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
-  }
-
-  // ---- the files a stylesheet's query string cannot reach --------------------
-  // KaTeX's own `url(fonts/…)` references resolve against the stylesheet but do
-  // not inherit its query string, so this is the half the page-level versioning
-  // cannot cover. scripts/copy-assets.ts rewrites them; this is what notices if
-  // that stops happening.
-  const katexCss = path.join(mediaDir, 'vendor/katex/katex.min.css');
-  if (!fs.existsSync(katexCss)) {
-    check('KaTeX font URLs are versioned', false, 'missing — run `npm run build` first');
-  } else {
-    const css = fs.readFileSync(katexCss, 'utf8');
-    const fontUrls = [...css.matchAll(/url\(fonts\/([^)]*)\)/g)].map((m) => m[1] ?? '');
-    check(
-      `KaTeX font URLs are versioned (${fontUrls.length} found)`,
-      // The count matters as much as the assertion: if KaTeX ever changes how
-      // its CSS spells these paths the pattern matches nothing, and a
-      // vacuously-true check is worse than no check.
-      fontUrls.length > 0 && fontUrls.every((u) => /\?v=[0-9a-f]{12}$/.test(u)),
-      fontUrls.filter((u) => !/\?v=[0-9a-f]{12}$/.test(u)).slice(0, 3).join(', ')
-    );
   }
 
   console.log(failures === 0 ? '\nAll checks passed.' : `\n${failures} check(s) FAILED.`);

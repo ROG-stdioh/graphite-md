@@ -52,6 +52,26 @@ interface Stamp {
 
 const stamps = new Map<string, Stamp>();
 
+const texts = new Map<string, { mtimeMs: number; size: number; text: string }>();
+
+/**
+ * A media file's text, for one that is written into the page rather than linked
+ * from it. Kept until the file changes, by the same test as above, and empty
+ * when it cannot be read.
+ */
+export function mediaText(absPath: string): string {
+  try {
+    const { mtimeMs, size } = fs.statSync(absPath);
+    const known = texts.get(absPath);
+    if (known && known.mtimeMs === mtimeMs && known.size === size) return known.text;
+    const text = fs.readFileSync(absPath, 'utf8');
+    texts.set(absPath, { mtimeMs, size, text });
+    return text;
+  } catch {
+    return '';
+  }
+}
+
 /**
  * A short digest of the file's contents, stable for given bytes.
  *

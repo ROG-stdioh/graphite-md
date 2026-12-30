@@ -103,9 +103,16 @@ interface StubEl {
   querySelector(sel: string): StubEl | null;
   querySelectorAll(sel: string): StubEl[];
   classList: StubClassList;
-  getBoundingClientRect(): { top: number };
+  getBoundingClientRect(): { top: number; width?: number; height?: number };
   closest(sel: string): StubEl | null;
   contains(node: StubEl | null): boolean;
+  matches(sel: string): boolean;
+  readonly parentElement: StubEl | null;
+  open?: boolean;
+  /** What a picture has besides. */
+  src?: string;
+  complete?: boolean;
+  decoding?: string;
   focus(): void;
 }
 
@@ -205,6 +212,14 @@ function makeEl(tag: string): StubEl {
       }
       return false;
     },
+    // A tag, classes, or both — `details`, `.section-body.collapsed` — which is
+    // every selector the page asks an element about itself.
+    matches(sel: string): boolean {
+      const [wantedTag, ...classes] = sel.split('.');
+      const has = (c: string): boolean => this.className.split(' ').includes(c) || this.classList.contains(c);
+      return (wantedTag === '' || wantedTag === this.tag) && classes.every(has);
+    },
+    get parentElement(): StubEl | null { return this.parentEl; },
     focus() { focusedEl = el; },
   };
   return el;
@@ -294,6 +309,22 @@ interface Harness {
   accordionByView: Record<string, StubEl>;
 }
 
+/** The document every harness shows unless a test names another. */
+const DOC = 'file:///doc.md';
+
+/** The number the host gave the page, which its messages have to carry back. */
+const PAGE = 7;
+
+/** Webview state holding what a reader arranged in one document, as the page stores it. */
+function stateFor(arrangement: Record<string, unknown>, document = DOC): Record<string, unknown> {
+  return { documents: { [document]: arrangement } };
+}
+
+/** What the page has stored about one document. */
+function storedFor(harness: Harness, document = DOC): Record<string, unknown> {
+  return (harness.state.documents as Record<string, Record<string, unknown>> | undefined)?.[document] ?? {};
+}
+
 /** The rows a graph container holds. */
 function rowsIn(container: StubEl): StubEl[] {
   return container.children.filter((c) => c.className.includes('toc-row'));
@@ -325,7 +356,16 @@ function run(
   spyTarget: string,
   opts: {
     state?: Record<string, unknown>;
+    /** Which document the page shows. The page files its state under it. */
+    document?: string;
+    /** `document.readyState`. Left out, the page finds one already parsed. */
+    readyState?: string;
     mermaid?: unknown;
+    /** The heading a link from another document opened this one at. */
+    fragment?: string;
+    /** What a query over the whole page finds, by selector. The headings a link
+     *  can name are found this way, since a near miss has to look at them all. */
+    found?: Record<string, StubEl[]>;
     /** Elements the document should already hold, by id — a section body the
      *  reader had folded, or one a click is about to fold. */
     elements?: Record<string, StubEl>;
@@ -417,6 +457,10 @@ function run(
   const document = {
     documentElement: docEl,
     body: bodyEl,
+    readyState: opts.readyState,
+    // Loaded already, and answered at once rather than on a later turn. See
+    // `rejectedMermaid` for why nothing here waits.
+    fonts: { load: () => ({ then: (next: () => unknown) => next() }) },
     // A getter rather than a field: `focus()` is called on the element, by code
     // that has no reference to this object, so the value has to be read at the
     // moment it is asked for.
@@ -441,8 +485,10 @@ function run(
       // has none of the three parts modelled here. The outline's is the wrap
       // this feature can hide, so it is the one worth building.
       if (sel === '.scroll-wrap') return [byId.tocPaneWrap];
+      const found = opts.found?.[sel];
+      if (found) return found;
       if (sel.includes('.section-head') && spyTarget) {
-        return [{ dataset: { target: spyTarget }, getBoundingClientRect: () => ({ top: 0 }), addEventListener() {} }];
+        return [{ id: '', dataset: { target: spyTarget }, getBoundingClientRect: () => ({ top: 0 }), addEventListener() {} }];
       }
       return [];
     },
@@ -459,10 +505,16 @@ function run(
     // of the harness not having a mermaid.
     mermaid: opts.mermaid,
     __PREVIEW_DATA__: {
+      page: PAGE,
+      document: opts.document ?? DOC,
+      ...(opts.fragment === undefined ? {} : { fragment: opts.fragment }),
       headings: tree,
       tables: opts.tables ?? tablesTree,
       diagrams: opts.diagrams ?? diagramsTree,
     } as {
+      page: number;
+      document: string;
+      fragment?: string;
       headings: StubTocNode[];
       tables: StubTocNode[];
       diagrams: StubTocNode[];
@@ -684,7 +736,7 @@ sectionBody.closest = (sel: string) => (sel === '.section-body' ? sectionBody : 
 
 const sectionHead = makeEl('h2');
 sectionHead.className = 'section-head';
-sectionHead.setAttribute('data-target', 'body-tables');
+sectionHead.dataset.target = 'body-tables';
 sectionHead.closest = (sel: string) => (sel === '.section-head' ? sectionHead : null);
 sectionHead.getBoundingClientRect = () => ({ top: 250 });
 
@@ -699,6 +751,79 @@ check('a heading anchor scrolls to the heading', Math.abs(anchorPane.scrollTop -
 check('a heading anchor click is intercepted', headingEv.prevented);
 check('a handled heading anchor never reaches the window',
   anchorWindow() === 0 && headingEv.stopped);
+
+// ---- links that are written every way but the one the id is ----
+// The heading is under everything that can hide it: its own section folded, the
+// section around that folded, and a `<details>` shut around the lot.
+function buried(id: string): { head: StubEl; body: StubEl; outer: StubEl; details: StubEl } {
+  const details = makeEl('details');
+  details.open = false;
+  const outer = details.appendChild(makeEl('div'));
+  outer.className = 'section-body collapsed';
+  outer.id = 'body-outer';
+  outer.classList.add('collapsed');
+  const section = outer.appendChild(makeEl('div'));
+  const head = section.appendChild(makeEl('h2'));
+  head.id = id;
+  head.className = 'section-head';
+  head.dataset.target = `body-${id}`;
+  head.closest = (sel: string) => (sel === '.section-head' ? head : null);
+  head.getBoundingClientRect = () => ({ top: 250 });
+  const body = section.appendChild(makeEl('div'));
+  body.className = 'section-body';
+  body.id = `body-${id}`;
+  body.classList.add('collapsed');
+  return { head, body, outer, details };
+}
+const HEADINGS = '.doc-title, .section-head';
+
+/** Follows a link on a page whose one heading has this id, from 500px down. */
+function follow(href: string, id: string): { ev: ClickEvent; to: number; hidden: ReturnType<typeof buried> } {
+  const hidden = buried(id);
+  const page = run('', {
+    elements: { [id]: hidden.head, [hidden.body.id]: hidden.body },
+    found: { [HEADINGS]: [hidden.head] },
+  });
+  page.byId.contentPane.scrollTop = 500;
+  const click = fireClickOn(page, makeAnchor(href));
+  return { ev: click, to: page.byId.contentPane.scrollTop, hidden };
+}
+
+const encoded = follow('#caf%C3%A9', 'café');
+check('a link the renderer percent-encoded finds the heading it names', encoded.ev.prevented && encoded.to === 726);
+check('...and opens the section, the one around it, and the <details> around both',
+  !encoded.hidden.body.classList.contains('collapsed') && !encoded.hidden.outer.classList.contains('collapsed')
+  && encoded.hidden.details.open === true);
+check('a link one hyphen short of the anchor still lands', follow('#q-a', 'q--a').to === 726);
+check('...and one without the hyphen an emoji leaves', follow('#getting-started', '-getting-started').to === 726);
+check('...and one in the wrong case', follow('#Getting-Started', 'getting-started').to === 726);
+check('a link to another heading does not land on a near miss', !follow('#q-b', 'q--a').ev.prevented);
+check('#top goes to the top of the page', follow('#top', 'setup').to === 0 && follow('#top', 'setup').ev.prevented);
+check('...and so does a bare #', follow('#', 'setup').to === 0);
+check('...but a heading called Top is what #top names', follow('#top', 'top').to === 726);
+check('a % that is not an escape is not an error', !follow('#100%', 'setup').ev.prevented);
+
+const named = makeEl('a');
+named.setAttribute('name', 'install');
+named.getBoundingClientRect = () => ({ top: 250 });
+const namedRun = run('', { found: { '#contentInner a[name]': [named] } });
+check('an <a name> is something a link can name',
+  fireClickOn(namedRun, makeAnchor('#install')).prevented && namedRun.byId.contentPane.scrollTop === 226);
+
+// ---- a link into another document ----
+const arrive = buried('setup');
+const arrived = run('', {
+  elements: { setup: arrive.head, 'body-setup': arrive.body },
+  found: { [HEADINGS]: [arrive.head] },
+  fragment: 'setup',
+  state: stateFor({ scrollTop: 900, collapsed: ['body-setup'] }),
+});
+check('a page opened by a link to a heading opens at it, not where it was last left',
+  arrived.byId.contentPane.scrollTop !== 900 && !arrive.body.classList.contains('collapsed'));
+const asked = run('', { elements: { setup: arrive.head }, found: { [HEADINGS]: [arrive.head] } });
+(asked.winHandlers.message ?? []).forEach((h) => { h({ data: { type: 'goTo', fragment: 'setup' } }); });
+asked.flushAll();
+check('...and a page already showing the document is asked to move there', asked.byId.contentPane.scrollTop === 226);
 
 // ==================== the host contract ====================
 // Everything below is what the webview says *to the host*, or what the host
@@ -751,6 +876,7 @@ const msg = (i: number): Record<string, unknown> => postedSince(cl, clLoad)[i] ?
 const box = sendCheckbox(cl, 12, false);
 check('checking a box posts toggleTask', msg(0).type === 'toggleTask' && msg(0).line === 12 && msg(0).checked === true);
 check('toggleTask line is a number, not the dataset string', typeof msg(0).line === 'number');
+check('...and it says which page the line is a line of', msg(0).page === PAGE);
 check('checking a box flips it optimistically', box.classList.contains('checked'));
 check('exactly one message per click', postedSince(cl, clLoad).length === 1);
 
@@ -778,7 +904,8 @@ const linkEv = fireClickOn(lk, makeLink('setup.md'));
 // rather than two index reads the checker has to relate to each other.
 const [linkMsg] = postedSince(lk, lkLoad);
 check('a relative link is handed to the host',
-  postedSince(lk, lkLoad).length === 1 && linkMsg?.type === 'openLink' && linkMsg.href === 'setup.md');
+  postedSince(lk, lkLoad).length === 1 && linkMsg?.type === 'openLink' && linkMsg.href === 'setup.md'
+  && linkMsg.page === PAGE);
 check('a relative link click is intercepted', linkEv.prevented);
 // The bug this replaced: VS Code opened the URI from its own handler at the
 // same time as the host did, so one click on an external link opened two tabs.
@@ -816,10 +943,21 @@ check('opening another section closes the first (at most one open)',
   && ac.accordionByView.content?.classList.contains('expanded') === false
   && ac.byId.graphContent.classList.contains('collapsed'));
 
+// The page is rebuilt after every edit, and the markup opens Content. A reader
+// working from the Diagrams view was put back on Content at every pause.
+const acAgain = run('', { state: ac.state });
+check('a re-render keeps the section that was open',
+  acAgain.accordionByView.diagrams?.classList.contains('expanded') === true
+  && !acAgain.byId.graphDiagrams.classList.contains('collapsed')
+  && acAgain.byId.graphContent.classList.contains('collapsed'));
+
 clickAccordion(ac, 'diagrams');
 check('clicking the open section closes it',
   ac.accordionByView.diagrams?.classList.contains('expanded') === false
   && ac.byId.graphDiagrams.classList.contains('collapsed'));
+const acShut = run('', { state: ac.state });
+check('...and a re-render does not open one',
+  ['graphContent', 'graphTables', 'graphDiagrams'].every((id) => acShut.byId[id]?.classList.contains('collapsed') === true));
 
 // ---- the other two views draw on demand, and are worth looking at ----
 // Only the Content graph is drawn by the init frame; Tables and Diagrams are
@@ -1113,12 +1251,12 @@ check('typographer: a missing setting falls back to the contributed default',
   resolveTypographer(undefined, TYPOGRAPHER_DEFAULT) === TYPOGRAPHER_DEFAULT);
 
 // ---- scroll position survives a re-render ----
-const s1 = run('', { state: { scrollTop: 0, collapsed: [], 'stale-field': 'from an older build' } });
+const s1 = run('', { state: { ...stateFor({ scrollTop: 0, collapsed: [] }), 'stale-field': 'from an older build' } });
 check('the store holds what the previous render left', 'stale-field' in s1.state);
 s1.byId.contentPane.scrollTop = 250;
 (s1.byId.contentPane._listeners.scroll ?? []).forEach((fn) => { fn(); });
 s1.flushAll(); // the save is deferred to a rAF
-check('scrolling stashes the position in webview state', s1.state.scrollTop === 250);
+check('scrolling stashes the position in webview state', storedFor(s1).scrollTop === 250);
 // And the save replaces the store rather than writing into it, which is what
 // `vscode.setState` does in a real webview. That is the whole reason the field
 // above exists: a persistState() that stopped writing a field would leave the
@@ -1127,11 +1265,93 @@ check('scrolling stashes the position in webview state', s1.state.scrollTop === 
 // way to tell that apart from its having been saved.
 check('a save replaces the store rather than merging into it', !('stale-field' in s1.state));
 
-const s2 = run('', { state: { scrollTop: 250 } });
+const s2 = run('', { state: stateFor({ scrollTop: 250 }) });
 check('a re-render restores the stashed scroll position', s2.byId.contentPane.scrollTop === 250);
 
 const s3 = run('', { state: {} });
 check('a re-render with no stash starts at the top', s3.byId.contentPane.scrollTop === 0);
+
+// ---- each document keeps its own place ----
+// The panel outlives the document it shows, and so does the store. Held for the
+// panel as a whole, one file's place was the next file's: opened for the first
+// time, a file came up at the depth the reader had reached in another, with the
+// other's sections folded.
+const otherFold = makeEl('div');
+const other = run('', {
+  document: 'file:///other.md',
+  state: stateFor({ scrollTop: 900, collapsed: ['body-install'] }),
+  elements: { 'body-install': otherFold },
+});
+check('a document read for the first time starts at its top', other.byId.contentPane.scrollTop === 0);
+check('...with none of the last one\'s sections folded', !otherFold.classList.contains('collapsed'));
+other.byId.contentPane.scrollTop = 40;
+(other.byId.contentPane._listeners.scroll ?? []).forEach((fn) => { fn(); });
+other.flushAll();
+check('...and reading it leaves the last one\'s place alone',
+  storedFor(other).scrollTop === 900 && storedFor(other, 'file:///other.md').scrollTop === 40);
+const back = run('', { state: other.state });
+check('going back finds the place it was left at', back.byId.contentPane.scrollTop === 900);
+
+// ---- pictures hold their place until they arrive ----
+// Every edit replaces the page, and so sends for every picture again. Until they
+// are back the page is shorter than it was, and when they come the browser keeps
+// the text on screen still, which is the wrong text by then: the reader ended up
+// a picture further down after every edit.
+const PICTURES = '#contentInner img';
+function makePicture(src: string, complete = false): StubEl {
+  const img = makeEl('img');
+  img.src = src;
+  img.complete = complete;
+  img.style.width = '50%'; // the author's own, which has to come back
+  img.style.height = '';
+  img.getBoundingClientRect = () => ({ top: 0, width: 310, height: 710 });
+  return img;
+}
+function deliver(harness: Harness, img: StubEl): void {
+  img.complete = true;
+  (harness.handlers.load ?? []).forEach((h) => { h({ target: img }); });
+  harness.flushAll();
+}
+/** What the page before this one stored: how far down its reader was, and its pictures. */
+const picturesState = stateFor({ scrollTop: 900, pictures: [['a.png', [300, 700]], ['a.png 1', [30, 70]], ['gone.png', [1, 1]]] });
+
+const late = [makePicture('a.png'), makePicture('a.png'), makePicture('new.png')];
+const pics = run('', { state: picturesState, found: { [PICTURES]: late } });
+const sizes = (): string => late.map((img) => `${String(img.style.width)}/${img.style.height ?? ''}`).join(' ');
+check('a picture on its way is given the room it had on the last page', sizes() === '300px/700px 30px/70px 50%/');
+check('...and so is the reader', pics.byId.contentPane.scrollTop === 900);
+pics.byId.contentPane.scrollTop = 1600; // the browser, holding on to what is on screen
+(pics.byId.contentPane._listeners.scroll ?? []).forEach((fn) => { fn(); });
+pics.flushAll();
+check('a place the page was moved to meanwhile is not saved as the reader\'s', storedFor(pics).scrollTop === 900);
+late.forEach((img) => { deliver(pics, img); });
+check('a picture that has arrived is the size its author gave it', sizes() === '50%/ 50%/ 50%/');
+check('...and the reader is where they were', pics.byId.contentPane.scrollTop === 900);
+check('...and the next page knows the sizes, less those of pictures that are gone',
+  JSON.stringify(storedFor(pics).pictures) === '[["a.png",[310,710]],["a.png 1",[310,710]],["new.png",[310,710]]]');
+
+// Once the reader has moved the page themselves, it is theirs.
+const moving = makePicture('a.png');
+const moved = run('', { state: picturesState, found: { [PICTURES]: [moving] } });
+(moved.winHandlers.wheel ?? []).forEach((fn) => { fn({}); });
+moved.byId.contentPane.scrollTop = 40;
+deliver(moved, moving);
+check('a picture that arrives late does not take the reader back', moved.byId.contentPane.scrollTop === 40);
+
+const here = makePicture('a.png', true);
+run('', { state: picturesState, found: { [PICTURES]: [here] } });
+check('a picture that is there already is left as it is', here.style.width === '50%');
+
+// The store is kept for as long as the panel is open, so a reader who works
+// through a folder would otherwise grow it by a document a file. The one being
+// read is never the one dropped.
+const many = Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`file:///${i}.md`, { scrollTop: i }]));
+const crowded = run('', { state: { documents: { ...many, [DOC]: { scrollTop: 5 } } } });
+(crowded.byId.contentPane._listeners.scroll ?? []).forEach((fn) => { fn(); });
+crowded.flushAll();
+const kept = Object.keys(crowded.state.documents as Record<string, unknown>);
+check('only so many documents are remembered, the latest ones',
+  kept.length === 50 && kept.at(-1) === DOC && kept.includes('file:///79.md') && !kept.includes('file:///0.md'));
 
 // ---- a section the reader folded survives a re-render ----
 // Collapse is a class on the element, and a re-render replaces every element —
@@ -1142,7 +1362,7 @@ check('a re-render with no stash starts at the top', s3.byId.contentPane.scrollT
 const folded = makeEl('div');
 const untouched = makeEl('div');
 run('', {
-  state: { collapsed: ['body-folded'] },
+  state: stateFor({ collapsed: ['body-folded'] }),
   elements: { 'body-folded': folded, 'body-untouched': untouched },
 });
 check(
@@ -1154,11 +1374,14 @@ check(
 // deleted that section while the panel was showing another file. It is skipped
 // rather than chased — and skipping has to not throw, since the id comes back
 // out of a store this program does not own.
-check('a remembered id the document no longer has is skipped', run('', { state: { collapsed: ['body-deleted'] } }).rows.length === 7);
+check('a remembered id the document no longer has is skipped', run('', { state: stateFor({ collapsed: ['body-deleted'] }) }).rows.length === 7);
 // The store is the host's, so its contents are `unknown` until read — the same
 // reason getState is typed the way it is. A value that is not a list of strings
 // is ignored rather than iterated.
-check('a collapsed value that is not a list is ignored', run('', { state: { collapsed: 'not-an-array' } }).rows.length === 7);
+check('a collapsed value that is not a list is ignored', run('', { state: stateFor({ collapsed: 'not-an-array' }) }).rows.length === 7);
+check('...and neither is a store that is not the shape this page writes',
+  run('', { state: { documents: 'nonsense', view: 7 } }).rows.length === 7
+  && run('', { state: { documents: { [DOC]: null } } }).rows.length === 7);
 
 // ---- clicking a heading folds its section, and remembers it ----
 // This handler moved from the heading element to the document when re-renders
@@ -1181,7 +1404,7 @@ check('a heading click folds its section', clickBody.classList.contains('collaps
 check('...and the arrow turns with it', chev.classList.contains('collapsed'));
 check(
   '...and the fold is recorded for the next render',
-  Array.isArray(hc.state.collapsed) && hc.state.collapsed.includes('body-click')
+  Array.isArray(storedFor(hc).collapsed) && (storedFor(hc).collapsed as unknown[]).includes('body-click')
 );
 
 fireClickOn(hc, clickHead);
@@ -1189,7 +1412,7 @@ check('clicking it again unfolds the section', !clickBody.classList.contains('co
 check('...turns the arrow back', !chev.classList.contains('collapsed'));
 check(
   '...and drops it from the record',
-  Array.isArray(hc.state.collapsed) && !hc.state.collapsed.includes('body-click')
+  Array.isArray(storedFor(hc).collapsed) && !(storedFor(hc).collapsed as unknown[]).includes('body-click')
 );
 
 // ---- an outline that cannot lay itself out says so ----
@@ -1230,6 +1453,17 @@ check('...saying how many diagrams will not be drawn',
 // from passing for a webview that always warns.
 check('a document with no diagrams loads without a word',
   run('', { diagrams: [] }).posted.length === 0);
+
+// ---- mermaid's script comes after this one ----
+// It is the slow one, and nothing on the page but the diagrams waits for it. So
+// the page is running before mermaid is there, which looks exactly like mermaid
+// having failed to load, and warning about that would be crying wolf on every
+// document with a diagram in it.
+const early = run('', { readyState: 'loading' });
+check('a page still being parsed does not report mermaid missing', postedLogs(early).length === 0);
+(early.handlers.DOMContentLoaded ?? []).forEach((h) => { h(); });
+check('...and does once it has been parsed and mermaid is not there',
+  postedLogs(early).some((m) => m.message.includes('mermaid')));
 
 // ---- a diagram that fails to render -> the host's Output Channel ----
 // mermaid rejects asynchronously and this file is synchronous from top to
@@ -1290,9 +1524,11 @@ check('every message the webview sends passes the host guard', sent.every((m) =>
 // A guard that says yes to everything would pass the check above, so it has to
 // be shown saying no.
 check('the host guard rejects a toggleTask with no checked flag',
-  !isWebviewToHost({ type: 'toggleTask', line: 5 }));
+  !isWebviewToHost({ type: 'toggleTask', page: PAGE, line: 5 }));
+check('the host guard rejects a toggleTask that does not say which page it is from',
+  !isWebviewToHost({ type: 'toggleTask', line: 5, checked: true }));
 check('the host guard rejects a toggleTask with a string line',
-  !isWebviewToHost({ type: 'toggleTask', line: '5', checked: true }));
+  !isWebviewToHost({ type: 'toggleTask', page: PAGE, line: '5', checked: true }));
 check('the host guard rejects a log with a level it cannot route',
   !isWebviewToHost({ type: 'log', level: 'verbose', message: 'hi' }));
 check('the host guard rejects a log with no message',
@@ -1313,6 +1549,9 @@ check('the webview guard admits the payload-less toggleOutline the host sends',
   isHostToWebview({ type: 'toggleOutline' }));
 check('...and the contentWidth the host sends',
   isHostToWebview({ type: 'contentWidth', value: 60 }));
+check('...and the word that a page is on screen', isHostToWebview({ type: 'shown' }));
+check('...and the heading a link in the page is to', isHostToWebview({ type: 'goTo', fragment: 'setup' }));
+check('...but not one that names no heading', !isHostToWebview({ type: 'goTo' }));
 // Both halves of an exact-match guard, again: a near miss must not be routed,
 // and a payload of the wrong type is no better than no payload.
 check('the webview guard rejects a near-miss tag',
@@ -1350,6 +1589,8 @@ const page = buildWebviewHtml({
   remoteImages: false,
   contentWidth: 60,
   animation: true,
+  page: PAGE,
+  document: DOC,
   bodyHtml: '<p>body</p>',
   headings: [],
   tables: [],

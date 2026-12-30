@@ -42,6 +42,8 @@
   // Reached only as a string, never as an import: copy-assets.ts copies it out
   // of node_modules by path, and extension.ts names the copied bundle in a
   // <script src>. Taking knip's advice would ship a preview with no diagrams.
+  // The two font packages are the same: copy-assets.ts writes them into
+  // vendor/fonts.css.
   //
   // @vscode/test-electron for a different reason and the same shape: the
   // `vscode-test` CLI resolves it out of the project at run time — it is how
@@ -49,5 +51,10 @@
   // removing it makes every integration run fail with "Can't resolve
   // '@vscode/test-electron' in <repo>". Verified by doing exactly that.
   // @vscode/test-cli itself is found through the npm script that runs its bin.
-  "ignoreDependencies": ["mermaid", "@vscode/test-electron"]
+  "ignoreDependencies": [
+    "mermaid",
+    "@fontsource-variable/dm-sans",
+    "@fontsource/dm-mono",
+    "@vscode/test-electron"
+  ]
 }

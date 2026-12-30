@@ -269,6 +269,9 @@ export async function waitFor<T>(what: string, expression: string, timeoutMs = 2
   }
 }
 
+/** When the page inside the preview was created, which tells one page from the next. */
+const PAGE_BORN = 'document.defaultView.performance.timeOrigin';
+
 /**
  * Wait until the page stops being replaced.
  *
@@ -285,13 +288,17 @@ export async function waitFor<T>(what: string, expression: string, timeoutMs = 2
  * agree say the page under the assertions is the page that will still be there
  * when they run. Polled rather than slept through, because how many renders a
  * given setup triggers is not something the test should have to know.
+ *
+ * Off the page's own window. A bare `performance` is the one in VS Code's shell,
+ * which stays put while the page inside it is replaced, and never disagrees with
+ * itself.
  */
 export async function settle(quietMs = 150): Promise<void> {
   const deadline = Date.now() + 15_000;
-  let seen = await evaluate<number>('performance.timeOrigin');
+  let seen = await evaluate<number>(PAGE_BORN);
   for (;;) {
     await sleep(quietMs);
-    const now = await evaluate<number>('performance.timeOrigin');
+    const now = await evaluate<number>(PAGE_BORN);
     if (now === seen) return;
     // Bounded, because a page replaced faster than it can be observed is not a
     // slow machine but a render loop — and saying that beats a mocha timeout,

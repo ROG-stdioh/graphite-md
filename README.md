@@ -38,9 +38,10 @@ a date, tags — arrives as key/value rows rather than as a stray heading in the
 outline, the same treatment VS Code's own preview gives it. Front matter that
 won't parse is reported as an error block instead of half a table.
 
-**Checklists.** Write `- [ ]` and `- [x]` as usual. In the preview they
-render as real, clickable checkboxes — checking one off edits your markdown
-file directly, so your task list and your document never drift apart.
+**Checklists.** Write `- [ ]` and `- [x]` as usual, in a bulleted or a numbered
+list. In the preview they render as real, clickable checkboxes — checking one
+off edits your markdown file directly, so your task list and your document never
+drift apart.
 
 ![A split view of a runbook: markdown source on the left, the same pre-flight section rendered on the right with four of six checkboxes ticked. Clicking a box in the preview rewrites the matching line in the file.](images/checklists.png)
 
@@ -74,11 +75,13 @@ Content-Security-Policy, and a `<form>` can't post anywhere. The boundary is the
 policy, not the renderer.
 
 **Links that go where you meant them to.** A relative link opens the file it
-points at, resolved against the document you're previewing — the same way VS
-Code's own Markdown preview resolves it. Absolute URLs open in your browser.
-And a bare filename stays a filename: `README.md` in a sentence is not turned
-into a link to `http://README.md`, which matters because plenty of country
-domains (`.md`, `.sh`, `.rs`, `.pl`, `.so`, `.cc`) are also file extensions.
+points at beside the preview, at the heading it names if it names one. It is
+resolved against the document you're previewing — the same way VS Code's own
+Markdown preview resolves it — and headings have the anchors GitHub gives them.
+Absolute URLs open in your browser. And a bare filename stays a filename:
+`README.md` in a sentence is not turned into a link to `http://README.md`, which
+matters because plenty of country domains (`.md`, `.sh`, `.rs`, `.pl`, `.so`,
+`.cc`) are also file extensions.
 
 **Syntax highlighting.** Fenced code blocks are highlighted with
 highlight.js, tinted to match the graphite theme.
@@ -115,7 +118,7 @@ and every image the preview declined to load with the reason it declined.
 ## Requirements
 
 VS Code 1.134.0 or later. No other setup — everything the preview needs
-(KaTeX, Mermaid) ships bundled with the extension.
+(KaTeX, Mermaid, its fonts) ships bundled with the extension.
 
 ## Known limitations
 

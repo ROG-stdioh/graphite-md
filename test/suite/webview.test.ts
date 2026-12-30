@@ -214,54 +214,6 @@ async function preview(doc: vscode.TextDocument): Promise<void> {
   // marker only says the content arrived, and the host may still have a render
   // in flight behind it. See `settle`.
   await settle();
-  // Then that the page has its stylesheet. See `styled`.
-  await styled();
-}
-
-/**
- * Wait for the preview's own stylesheet to have arrived.
- *
- * The sheet is a separate request from the HTML, and a `<link>` in the head
- * does not hold up the body: a document can be complete enough to find
- * `#contentInner` in and still have no styles at all, stacked as one column of
- * plain blocks. Every measurement in this file is a measurement of layout, so
- * on a slow machine that page is not "nearly ready", it is a different page —
- * and one that answers with numbers reading exactly like a broken feature.
- * Observed on a slow run, before this wait existed: the corner control 2900px
- * down the page and the scrollbar's track the width of the window, reported as
- * the control overlapping the bar by 37px.
- *
- * A reader never sees that page, and this is not a stand-in for a product bug:
- * a browser paints nothing until its stylesheets are in, so the unstyled
- * document exists only between the parse and the first paint — which is exactly
- * the window a debugger can evaluate in, and the reason this is fixed here
- * rather than in the preview.
- *
- * `cssRules` is the signal, and it is about the file arriving rather than about
- * any particular rule: the browser puts the sheet in `document.styleSheets` the
- * moment it parses the tag, with no rules in it until the file lands. Waiting
- * on a computed style instead would tie every test's setup to one rule, and
- * fail the whole file — with a message about styling — the day that rule is
- * legitimately changed.
- *
- * After `settle`, deliberately. Both are polls of the live page, so if a
- * re-render lands during this one the new document simply has to fetch its
- * stylesheet before this can return; the reverse order would let the page
- * settle after the styles were confirmed.
- */
-async function styled(): Promise<void> {
-  await waitFor(
-    'the preview to be styled',
-    `(() => {
-      const sheet = [...document.styleSheets].find((s) => String(s.href).includes('preview.css'));
-      if (!sheet) return null;
-      try {
-        return sheet.cssRules.length > 0;
-      } catch {
-        return null;
-      }
-    })()`
-  );
 }
 
 /** An expression that answers whether the outline pane is folded away. */
@@ -329,8 +281,7 @@ async function waitForHost(what: string, probe: () => boolean, timeoutMs = 15_00
 }
 
 /**
- * The expression that puts the preview's own page into a frame the test sizes,
- * and answers what the page made of it.
+ * The expression that puts the preview's own page into a frame the test sizes.
  *
  * 300x150 is not a size somebody chose: it is what a browser lays a frame out at
  * when it has never been given one, which is the state the preview is written
@@ -339,16 +290,19 @@ async function waitForHost(what: string, probe: () => boolean, timeoutMs = 15_00
  * and it is a frame that has been laid out at the wrong size that this is about.
  *
  * `finish` closes the document, and that is the whole difference between the two
- * tests that use this. `load` never fires on a document whose parser is still
- * open, so one test sees the page show itself because the frame was given a size
- * and the other because the page had finished loading — which are the two ways
- * out of the guard, told apart by construction rather than by timing.
+ * tests that start from no size. `load` never fires on a document whose parser is
+ * still open, so one test sees the page show itself because the frame was given a
+ * size and the other because the page had finished loading — which are the two
+ * ways out of the guard, told apart by construction rather than by timing.
+ *
+ * `state` is what the page before this one stored, for a test about a page that
+ * has something to put back.
  */
-function unsizedFrame(id: string, finish: boolean): string {
+function pageInFrame(id: string, finish: boolean, size = { w: 300, h: 150 }, state: unknown = null): string {
   return `(() => {
     const frame = document.createElement('iframe');
     frame.id = ${JSON.stringify(id)};
-    frame.setAttribute('style', 'position: fixed; left: -10000px; top: 0; width: 300px; height: 150px; border: 0');
+    frame.setAttribute('style', 'position: fixed; left: -10000px; top: 0; width: ${size.w}px; height: ${size.h}px; border: 0');
     document.body.appendChild(frame);
     void frame.offsetWidth; // lay the frame out before writing into it
     const child = frame.contentDocument;
@@ -357,32 +311,136 @@ function unsizedFrame(id: string, finish: boolean): string {
     // global by VS Code; a frame inside one is not, and the copy runs in a frame.
     child.defaultView.acquireVsCodeApi = () => ({
       postMessage() {},
-      getState() { return undefined; },
+      getState() { return ${JSON.stringify(state)}; },
       setState() {},
     });
-    // The stylesheet is copied in rather than linked, because the link cannot work
-    // from here: the media files are served to the webview's own document and the
-    // resource service refuses a frame inside it — the sheet arrives in the child
-    // cross-origin and unreadable, with none of its rules applied. Measured, not
-    // assumed; the first version of this test linked the stylesheet and waited
-    // twenty seconds for it. Without the rules the copy is a different document:
-    // the same markup laid out as a plain one.
-    const sheet = [...document.styleSheets].find((s) => String(s.href).includes('preview.css'));
-    const rules = [...sheet.cssRules].map((rule) => rule.cssText).join('\\n');
     child.open();
     // outerHTML carries no doctype, and a document without one is laid out in
     // quirks mode — a different layout from the page's, in ways that reach the
     // numbers this reads.
     child.write('<!DOCTYPE html>' + document.documentElement.outerHTML);
-    child.head.insertAdjacentHTML('beforeend', '<style>' + rules + '</style>');
     ${finish ? 'child.close();' : ''}
+    return ${frameState(id)};
+  })()`;
+}
+
+/** What the copy of the page looks like at the moment it is asked. */
+interface FrameState {
+  /** Whether the stylesheet is in, without which nothing else here means anything. */
+  styled: boolean;
+  visibility: string;
+  /** The page's own size, which is not the frame's while the page is held. */
+  shell: { w: number; h: number };
+  frame: { w: number; h: number };
+  overflow: string;
+  canvas: string;
+  body: string;
+}
+
+function frameState(id: string): string {
+  return `(() => {
+    const child = document.getElementById(${JSON.stringify(id)}).contentDocument;
+    const view = child.defaultView;
+    const root = view.getComputedStyle(child.documentElement);
+    const shell = child.querySelector('.shell');
+    const style = view.getComputedStyle(shell);
+    const rect = shell.getBoundingClientRect();
     return {
-      booting: child.documentElement.classList.contains('booting'),
-      styled: child.defaultView.getComputedStyle(child.querySelector('.shell')).display === 'flex',
-      w: child.defaultView.innerWidth,
-      h: child.defaultView.innerHeight,
+      styled: style.display === 'flex',
+      visibility: style.visibility,
+      shell: { w: rect.width, h: rect.height },
+      frame: { w: view.innerWidth, h: view.innerHeight },
+      overflow: root.overflow,
+      canvas: root.backgroundColor,
+      body: view.getComputedStyle(child.body).backgroundColor,
     };
   })()`;
+}
+
+/** An expression that sizes the frame holding the copy. */
+function sizeFrame(id: string, w: number, h: number): string {
+  return `(() => {
+    const { style } = document.getElementById(${JSON.stringify(id)});
+    style.width = '${w}px';
+    style.height = '${h}px';
+  })()`;
+}
+
+/** An expression that clicks one of the document's checkboxes, counted from the top. */
+function clickTask(index: number): string {
+  return `(() => { document.querySelectorAll('#contentInner .task-checkbox')[${index}].click(); })()`;
+}
+
+/** An expression that clicks the link with this text. */
+function clickLink(text: string): string {
+  return `(() => {
+    [...document.querySelectorAll('#contentInner a')].find((a) => a.textContent === ${JSON.stringify(text)}).click();
+  })()`;
+}
+
+/**
+ * A document that is on the preview's page and in no tab.
+ *
+ * Opened the way a click in the explorer opens one, and not with
+ * `openTextDocument`: that keeps the document open in this extension host for
+ * minutes after its tab has gone, and a closed document is the whole subject.
+ */
+async function closedFixture(content: string): Promise<vscode.Uri> {
+  await vscode.workspace.fs.createDirectory(FIXTURES);
+  const uri = vscode.Uri.joinPath(FIXTURES, `closed-${counter++}.md`);
+  await vscode.workspace.fs.writeFile(uri, Buffer.from(content, 'utf8'));
+  await vscode.commands.executeCommand('vscode.open', uri, vscode.ViewColumn.One);
+  const opened = (): vscode.TextDocument | undefined =>
+    vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uri.toString());
+  await waitForHost('the document to open', () => vscode.window.activeTextEditor?.document === opened() && opened() !== undefined);
+  await vscode.commands.executeCommand('graphiteMd.openToSide');
+  await waitFor('the preview to open', `document.querySelector('#contentInner') !== null`);
+  await settle();
+
+  const doc = opened();
+  assert.ok(doc, 'the document closed itself before its tab was closed');
+  await vscode.commands.executeCommand('workbench.action.focusFirstEditorGroup');
+  await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+  await waitForHost('the document to close', () => doc.isClosed);
+  return uri;
+}
+
+/** Long enough for a render nobody asked for to have happened: the debounce, and then some. */
+function pause(ms = 400): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Open the preview in the column beside the document, and wait for it. */
+async function previewBeside(doc: vscode.TextDocument): Promise<void> {
+  await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.One, preview: false });
+  await vscode.commands.executeCommand('graphiteMd.openToSide');
+  await shows(doc);
+}
+
+/** Wait for the preview to be showing this document, and for it to be done with it. */
+async function shows(doc: vscode.TextDocument): Promise<void> {
+  const marker = markerOf(doc);
+  await waitFor(
+    `the preview to show ${marker}`,
+    `document.querySelector('#contentInner')?.textContent.includes(${JSON.stringify(marker)})`
+  );
+  await settle();
+}
+
+/**
+ * Leaves something on the page that a page which replaced it would not have.
+ *
+ * Which is the only sure way to ask whether the preview was rebuilt. A rebuilt
+ * page restores the reader's place, their folds and the outline's state, and is
+ * meant to look like nothing happened.
+ */
+const MARK_PAGE = '(document.defaultView.graphiteTestMark = true)';
+const PAGE_IS_MARKED = 'document.defaultView.graphiteTestMark === true';
+
+const SCROLL_TOP = 'Math.round(document.getElementById("contentPane").scrollTop)';
+
+function scrollTo(top: number): string {
+  return `(() => { document.getElementById('contentPane').scrollTop = ${top}; })()`;
 }
 
 suite('the preview, driven through its own page', () => {
@@ -391,6 +449,10 @@ suite('the preview, driven through its own page', () => {
       .flatMap((group) => group.tabs)
       .filter((tab) => tab.input instanceof vscode.TabInputWebview);
     if (open.length > 0) await vscode.window.tabGroups.close(open);
+    // Saved first, because a file with changes in it does not close. It stays
+    // behind as a tab, and the next test that closes its own is handed that one
+    // to preview instead.
+    await vscode.workspace.saveAll(false);
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
   });
 
@@ -453,6 +515,65 @@ suite('the preview, driven through its own page', () => {
     await doc.save();
     const written = await vscode.workspace.fs.readFile(doc.uri);
     assert.ok(written.toString().includes('- [x] a task'), 'the edit never reached the file on disk');
+  });
+
+  // The page draws the tick itself, the moment it is clicked. So the page the
+  // edit would produce is the one already there, and rebuilding it for every box
+  // costs a reader working down a checklist their place in it, or a flash of it.
+  test('ticks a checkbox without rebuilding the page', async () => {
+    const doc = await openFixture(DOCUMENT);
+    await preview(doc);
+    await evaluate(MARK_PAGE);
+
+    await evaluate(clickTask(0));
+    await waitForHost('the first box to reach the document', () => doc.getText().includes('- [x] a task'));
+    await evaluate(clickTask(1));
+    await waitForHost('the second box to reach the document', () => doc.getText().includes('- [ ] a done task'));
+
+    await pause();
+    assert.ok(await evaluate<boolean>(PAGE_IS_MARKED), 'the page was rebuilt to show a tick it had already drawn');
+  });
+
+  // The file is VS Code's to follow while it is open in a tab, and nobody's once
+  // it is not. The preview used to go on showing the text from the moment the
+  // tab was closed — and to use that text's line numbers, against a file that had
+  // moved on, to decide where a tick should go. One click turned "Please" into
+  // "Pl[x]e".
+  test('follows a file whose tab is closed, and ticks the right line of it', async () => {
+    const uri = await closedFixture('- [ ] first\n- [ ] second\n');
+
+    const moved = '# Moved\n\nPlease keep this sentence.\n\nAnd this one.\n\n- [ ] first\n- [ ] second\n';
+    await vscode.workspace.fs.writeFile(uri, Buffer.from(moved, 'utf8'));
+    await waitFor('the change on disk to reach the page', `document.querySelector('.doc-title')?.textContent === 'Moved'`);
+    await settle();
+
+    await evaluate(clickTask(1));
+    const text = (): string => vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString())?.getText() ?? '';
+    await waitForHost('the tick to reach the document', () => text() !== moved && text() !== '');
+    assert.strictEqual(text(), moved.replace('- [ ] second', '- [x] second'));
+  });
+
+  // The page and the document can disagree for as long as it takes to hear about
+  // a change, and a click does not wait. Made to happen here by changing the text
+  // in the same breath as the click, which lands inside the debounce every time.
+  test('leaves the document alone when the box has moved since the page was drawn', async () => {
+    const doc = await openFixture('- [ ] first\n- [ ] second\n');
+    await preview(doc);
+
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(doc.uri, new vscode.Position(0, 0), '- [ ] put on top\n');
+    await vscode.workspace.applyEdit(edit);
+    const before = doc.getText();
+    await evaluate(clickTask(0));
+
+    await waitFor('the page to catch up', `document.querySelectorAll('.task-checkbox').length === 3`);
+    await settle();
+    assert.strictEqual(doc.getText(), before, 'a click changed a line it was not made on');
+    assert.strictEqual(
+      await evaluate<number>(countOf('.task-checkbox.checked')),
+      0,
+      'the page kept a tick that is not in the document'
+    );
   });
 
   test('draws the callout halftone, which is only drawn where there is a layout', async () => {
@@ -629,6 +750,83 @@ suite('the preview, driven through its own page', () => {
     assert.strictEqual(await evaluate<boolean>(FOLDED), true, 'the fold was lost when the page was rebuilt');
   });
 
+  // Surviving is not enough if the reader sees it being done. The fold used to be
+  // put back by a script that had measured the page first, so every new page was
+  // laid out with the pane open and then slid it shut. Asked here of a page whose
+  // own script has not run, which is the page a reader could be shown.
+  test('starts folded when the page before it was, rather than folding itself', async () => {
+    await preview(await openFixture(DOCUMENT));
+    const paneWidth = `document.getElementById('copy').contentDocument.querySelector('#tocPaneWrap').getBoundingClientRect().width`;
+
+    await evaluate(pageInFrame('copy', false, { w: 800, h: 600 }));
+    const open = await evaluate<number>(paneWidth);
+    assert.ok(open > 0, 'the pane has no width to begin with, so a folded one would look the same');
+    await evaluate('document.getElementById("copy").remove()');
+
+    await evaluate(pageInFrame('copy', false, { w: 800, h: 600 }, { outlineCollapsed: true }));
+    assert.strictEqual(await evaluate<number>(paneWidth), 0, 'the page was laid out with the outline open');
+  });
+
+  // A click in the preview makes the preview's column the active one, and a file
+  // opened without being told where goes to the active column. So the file came
+  // up over the page it was clicked on, and the preview was gone (#77).
+  test('opens a linked file beside the preview, at the heading the link names', async () => {
+    const target = await openFixture(`# Elsewhere\n\n## First\n\n${'Filler.\n\n'.repeat(80)}## 🚀 Setup & use\n\nHere.\n\n${'More.\n\n'.repeat(80)}`);
+    const doc = await openFixture(`# Links\n\n[there](${markerOf(target)}.md#-setup--use)\n`);
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await previewBeside(doc);
+    await vscode.commands.executeCommand('workbench.action.focusSecondEditorGroup');
+
+    await evaluate(clickLink('there'));
+    await waitForHost('the file to open', () => vscode.window.activeTextEditor?.document === target);
+    await shows(target);
+
+    assert.strictEqual(vscode.window.activeTextEditor?.viewColumn, vscode.ViewColumn.One, 'the file did not open where its source is');
+    assert.strictEqual(vscode.window.tabGroups.all.length, 2, 'a column was opened for it');
+    await waitFor(
+      'the page to open at the heading',
+      `(() => {
+        const top = document.getElementById('-setup--use').getBoundingClientRect().top;
+        return Math.abs(top - document.getElementById('contentPane').getBoundingClientRect().top - 24) < 2;
+      })()`
+    );
+  });
+
+  test('opens a linked file in a column of its own when the preview has the only one', async () => {
+    const target = await openFixture(DOCUMENT);
+    const doc = await openFixture(`# Links\n\n[there](${markerOf(target)}.md)\n`);
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await preview(doc);
+    assert.strictEqual(vscode.window.tabGroups.all.length, 1, 'the preview did not open over its source');
+
+    await evaluate(clickLink('there'));
+    await waitForHost('the file to open', () => vscode.window.activeTextEditor?.document.uri.toString() === target.uri.toString());
+    await shows(target);
+    assert.strictEqual(vscode.window.tabGroups.all.length, 2, 'the file opened over the preview');
+  });
+
+  // The page a link like this leads to is the one it is on, so there is no
+  // render to open at the heading.
+  test('follows a link that names its own file', async () => {
+    const doc = await openFixture('placeholder');
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(
+      doc.uri,
+      new vscode.Position(0, 0),
+      `# Links\n\n[there](${markerOf(doc)}.md#far)\n\n${'Filler.\n\n'.repeat(80)}## Far\n\n${'More.\n\n'.repeat(80)}`
+    );
+    await vscode.workspace.applyEdit(edit);
+    await previewBeside(doc);
+    await evaluate(MARK_PAGE);
+
+    await evaluate(clickLink('there'));
+    await waitFor(
+      'the page to move to the heading',
+      `document.getElementById('far').getBoundingClientRect().top - document.getElementById('contentPane').getBoundingClientRect().top < 26`
+    );
+    assert.ok(await evaluate<boolean>(PAGE_IS_MARKED), 'the page was rebuilt to scroll it');
+  });
+
   // The corner is shared, and the two things in it are drawn by different parts
   // of the page: the button is placed against the preview's top-right, and a
   // pane's scrollbar is positioned inside whichever pane reaches that edge.
@@ -709,226 +907,241 @@ suite('the preview, driven through its own page', () => {
     assert.ok(size.w >= 32 && size.h >= 32, `the corner control measures ${String(size.w)}×${String(size.h)}`);
   });
 
-  // The rule the guard's class answers to, and the half of it that is easy to
-  // lose: `display: none` would satisfy any test written for "is it hidden", and
-  // would leave the page with nothing to measure — every number the page takes at
-  // load, from the panes' heights to where the scrollbar's thumb goes, is 0/0 on
-  // a document with no layout. Set by hand here, because the test editor's panel
-  // always has a size: this is the state the page is in for the frames between
-  // being written and being laid out.
-  test('hides the shell while the page is booting, without giving up its layout', async () => {
+  // The bug the guard exists for: VS Code hands the panel its document before
+  // the panel around it has been laid out, so the page is written into a frame
+  // with no size of its own, laid out at 300x150 — where the outline is most of
+  // the viewport and there is no room left to read in. The panel in the test
+  // editor is born at its real size, so this state cannot be reached by opening a
+  // preview here. It is built instead, out of the page's own markup.
+  test('hides itself in a frame with no size, and shows itself when the frame gets one', async () => {
     await preview(await openFixture(DOCUMENT));
 
-    // The ordinary case first, and the one that has to stay ordinary: a panel
-    // that already has a size when the page arrives never keeps the class at all,
-    // so the state everything below is about is one no reader is normally in.
-    assert.strictEqual(
-      await evaluate<boolean>(`document.documentElement.classList.contains('booting')`),
-      false,
-      'the page is holding itself back in a panel that has a size'
-    );
-
-    interface Booting {
-      visibility: string;
-      overflow: string;
-      w: number;
-      h: number;
-      own: string;
-      theme: string;
-      canvas: string;
-      body: string;
-    }
-    const booting = await evaluate<Booting>(
+    // Measured through an element rather than read as a string, so that whatever
+    // notation this engine resolves a theme colour to is the notation the
+    // comparisons below are made in.
+    const colours = await evaluate<{ own: string; theme: string }>(
       `(() => {
-        const root = document.documentElement;
         const own = getComputedStyle(document.body).backgroundColor;
-        // Measured through an element rather than read as a string, so that
-        // whatever notation this engine resolves a theme colour to is the
-        // notation the comparison below is made in.
         const probe = document.createElement('div');
         probe.style.background = 'var(--vscode-editor-background)';
         document.body.appendChild(probe);
         const theme = getComputedStyle(probe).backgroundColor;
         probe.remove();
-        root.classList.add('booting');
-        const shell = document.querySelector('.shell');
-        const rect = shell.getBoundingClientRect();
-        return {
-          visibility: getComputedStyle(shell).visibility,
-          overflow: getComputedStyle(root).overflow,
-          w: rect.width,
-          h: rect.height,
-          own,
-          theme,
-          canvas: getComputedStyle(root).backgroundColor,
-          body: getComputedStyle(document.body).backgroundColor,
-        };
+        return { own, theme };
       })()`
     );
-    assert.strictEqual(booting.visibility, 'hidden', 'the shell is still drawn while the page is booting');
-    assert.ok(
-      booting.w > 0 && booting.h > 0,
-      `the booting page has no layout left to measure: the shell is ${booting.w}x${booting.h}`
-    );
-    assert.strictEqual(booting.overflow, 'hidden', 'the booting page can still be scrolled');
-
-    // And the half of this that hiding the shell does not cover, which is the
-    // half a reader sees: a page whose shell is hidden is still a rectangle of
-    // the page's own `--bg` wherever the frame happens to be, and the frame is
-    // 300x150 until the panel arrives. Holding the shell back and painting the
-    // background anyway is a small dark box in the corner that grows — the
-    // report this guard was written for, still there with the first fix in.
     assert.notStrictEqual(
-      booting.theme,
+      colours.theme,
       'rgba(0, 0, 0, 0)',
-      'this editor injects no --vscode-editor-background, so the booting page has only its own colour to paint with'
-    );
-    assert.strictEqual(
-      booting.canvas,
-      booting.theme,
-      `the booting page is painted with its own background rather than the panel's: ${booting.canvas} against ${booting.theme}`
-    );
-    assert.strictEqual(
-      booting.body,
-      booting.theme,
-      `the booting page's body is painted with its own background, so the frame draws a box: ${booting.body}`
+      'this editor injects no --vscode-editor-background, so a page being held has only its own colour to paint with'
     );
     assert.notStrictEqual(
-      booting.theme,
-      booting.own,
+      colours.theme,
+      colours.own,
       'the panel and the page are the same colour here, so this test cannot tell which one is being painted'
     );
 
-    const shown = await evaluate<{ visibility: string; overflow: string; canvas: string; own: string }>(
-      `(() => {
-        const root = document.documentElement;
-        root.classList.remove('booting');
-        const shell = document.querySelector('.shell');
-        return {
-          visibility: getComputedStyle(shell).visibility,
-          overflow: getComputedStyle(root).overflow,
-          canvas: getComputedStyle(root).backgroundColor,
-          own: getComputedStyle(document.body).backgroundColor,
-        };
-      })()`
-    );
-    assert.strictEqual(shown.visibility, 'visible', 'the page stayed hidden once it stopped booting');
-    assert.notStrictEqual(shown.overflow, 'hidden', 'the page still refuses to scroll once it stopped booting');
-    // Transparent on the root is the page back to its ordinary state, and not an
-    // oversight: with nothing on `html`, the body's background propagates to the
-    // canvas, which is how the page is painted with `--bg` at all — and it is the
-    // reason the booting page has to say something on `html` to stop it.
-    assert.strictEqual(
-      shown.canvas,
-      'rgba(0, 0, 0, 0)',
-      `the page is still painted with the panel's colour after it stopped booting: ${shown.canvas}`
-    );
-    assert.strictEqual(shown.own, booting.own, 'the page did not go back to its own background once it stopped booting');
-  });
-
-  // The bug the guard exists for: VS Code hands the panel its document before
-  // the panel around it has been laid out, so the page is written into a frame
-  // with no size of its own, laid out at 300x150 — where the outline, a fixed
-  // 300px that will not shrink, is the whole viewport and the reading pane
-  // collapses to nothing. The panel in the test editor is always born at its real
-  // size, so this state cannot be reached by opening a preview here. It is built
-  // instead, out of the page's own markup.
-  test('holds the page back in a frame with no size, and shows it when the frame gets one', async () => {
-    await preview(await openFixture(DOCUMENT));
-
-    const held = await evaluate<{ booting: boolean; styled: boolean; w: number; h: number }>(
-      unsizedFrame('unsizedFrame', false)
-    );
+    const held = await evaluate<FrameState>(pageInFrame('copy', false));
     assert.ok(held.styled, 'the copy came out with no stylesheet, so nothing about its layout can be measured');
-    assert.ok(
-      held.booting,
-      `the page was not held back in a frame with no size of its own: the frame measured ${held.w}x${held.h}`
-    );
+    assert.strictEqual(held.visibility, 'hidden', `the page is drawn in a frame with no size: ${JSON.stringify(held)}`);
+    // The half of it that is easy to lose: `display: none` would satisfy any test
+    // written for "is it hidden", and would leave the page with nothing to
+    // measure — every number the page takes at load, from the panes' heights to
+    // where the scrollbar's thumb goes, is 0/0 on a document with no layout.
+    assert.ok(held.shell.w > 0 && held.shell.h > 0, `the held page has no layout left: ${JSON.stringify(held)}`);
+    assert.strictEqual(held.overflow, 'hidden', 'the held page can still be scrolled');
+    // And the half that hiding the shell does not cover, which is the half a
+    // reader sees: a page whose shell is hidden is still a rectangle of its own
+    // `--bg`, wherever the frame happens to be. Painting that anyway is a small
+    // dark box in the corner that grows — the report this guard was written for,
+    // still there with the first fix in.
+    assert.strictEqual(held.canvas, colours.theme, `the held page paints its own colour: ${JSON.stringify(held)}`);
+    assert.strictEqual(held.body, colours.theme, `the held page's body draws a box: ${JSON.stringify(held)}`);
 
-    // And the state is worth holding back from — the claim the rule in
-    // preview.css rests on, measured rather than assumed. At 300px the outline
-    // (a fixed 300px that will not shrink) is the whole viewport, the reading
-    // pane collapses to nothing, and the page runs wider than the frame it is in,
-    // so the browser draws a scrollbar along the bottom of a page nobody can read
-    // yet. That bar is in the report this guard was written for.
-    const overflow = await evaluate<{ scrollW: number; innerW: number; bareH: number; heldH: number; innerH: number }>(
-      `(() => {
-        const child = document.getElementById('unsizedFrame').contentDocument;
-        const root = child.documentElement;
-        const heldHeight = root.clientHeight;
-        root.classList.remove('booting');
-        const bareHeight = root.clientHeight;
-        root.classList.add('booting');
-        return {
-          scrollW: root.scrollWidth,
-          innerW: child.defaultView.innerWidth,
-          bareH: bareHeight,
-          heldH: heldHeight,
-          innerH: child.defaultView.innerHeight,
-        };
-      })()`
-    );
-    // Two guards before the claim, both of them about this test rather than about
-    // the page: a fixture that does not overflow has no scrollbar to hold back,
-    // and neither does one that never drew a bar in the first place — in either
-    // case the assertion below would pass on any document at all.
-    assert.ok(
-      overflow.scrollW > overflow.innerW,
-      `the page does not overflow a 300px frame, so there is no scrollbar to hold back: ${JSON.stringify(overflow)}`
-    );
-    assert.ok(
-      overflow.bareH < overflow.innerH,
-      `the page at 300px drew no scrollbar for the rule to take away: ${JSON.stringify(overflow)}`
-    );
-    assert.strictEqual(
-      overflow.heldH,
-      overflow.innerH,
-      `the page kept its scrollbar while it was booting: ${JSON.stringify(overflow)}`
-    );
-
-    // Then the frame is given a size, which is the signal the panel's own arrival
-    // sends.
-    //
-    // Waited for by polling the page's state rather than by drawing frames inside
-    // it, which is a workaround for this fixture and not for the page. The frame
-    // is parked off-screen (it would otherwise sit on top of the preview), and
-    // Chromium gives an off-screen frame one rendering opportunity and then stops
-    // scheduling them — measured here, not assumed: a first child-side
-    // `requestAnimationFrame` resolves, a second one never does. So a test that
-    // awaits frames inside that frame hangs on the second, which is exactly what
-    // this did before. Polling the class is sound for the same measurement: the
-    // parser is still open in this fixture, so `load` cannot fire and the resize
-    // is the only way out.
-    await evaluate(`document.getElementById('unsizedFrame').style.width = '800px'`);
-    await waitFor(
-      'the page to stop waiting once its frame has a size',
-      `!document.getElementById('unsizedFrame').contentDocument.documentElement.classList.contains('booting')`
-    );
-    const shown = await evaluate<{ booting: boolean; w: number }>(
-      `(() => {
-        const child = document.getElementById('unsizedFrame').contentDocument;
-        return { booting: child.documentElement.classList.contains('booting'), w: child.defaultView.innerWidth };
-      })()`
-    );
-    assert.ok(!shown.booting, 'the page is still held back after its frame was given a size');
-    assert.ok(shown.w > held.w, `the frame was never actually given a size: ${held.w} → ${shown.w}`);
+    await evaluate(sizeFrame('copy', 800, 600));
+    await waitFor('the page to show itself once its frame has a size', `${frameState('copy')}.visibility === 'visible'`);
+    const shown = await evaluate<FrameState>(frameState('copy'));
+    assert.strictEqual(shown.frame.w, 800, 'the frame was never actually given a size');
+    assert.notStrictEqual(shown.overflow, 'hidden', 'the page still refuses to scroll');
+    assert.strictEqual(shown.body, colours.own, 'the page did not go back to its own background');
+    // Transparent on the root is the page's ordinary state, and not an oversight:
+    // with nothing on `html`, the body's background propagates to the canvas,
+    // which is how the page is painted with `--bg` at all.
+    assert.strictEqual(shown.canvas, 'rgba(0, 0, 0, 0)', 'the page is still painted with the panel\'s colour');
   });
 
-  // And the way out that keeps a page from being stuck hidden for good: a panel
-  // that really is 300x150 never sends that resize, so the page stops waiting
-  // when it has finished loading. The frame is closed here and never resized, so
-  // the load event is the only thing that can take the class off — which is what
-  // makes this the test of that escape rather than of the other one.
+  // The way out that keeps a page from being stuck hidden for good: a panel that
+  // really is 300x150 never sends a resize, so the page stops waiting when it has
+  // finished loading. The frame is closed here and never resized, so the load
+  // event is the only thing that can show it — which is what makes this the test
+  // of that escape rather than of the other one.
   test('shows itself once it has loaded, in a frame that is never given a size', async () => {
     await preview(await openFixture(DOCUMENT));
 
-    const held = await evaluate<{ booting: boolean }>(unsizedFrame('unsizedFrame', true));
-    assert.ok(held.booting, 'the page was not held back in a frame with no size of its own');
+    const held = await evaluate<FrameState>(pageInFrame('copy', true));
+    assert.strictEqual(held.visibility, 'hidden', 'the page was not held back in a frame with no size of its own');
 
     await waitFor(
       'the page to stop waiting for a size it is never going to get',
-      `!document.getElementById('unsizedFrame').contentDocument.documentElement.classList.contains('booting')`
+      `${frameState('copy')}.visibility === 'visible'`
     );
+  });
+
+  // The same frame, reached from the other side: a preview that was hidden is
+  // handed back with no size and given one a moment later (#72). Hidden for that
+  // moment, as above — and still laid out at the size it had, or the text
+  // re-wraps to a 300px column and back and the reader's place goes with it.
+  test('keeps its layout while a preview that is shown again has no size', async () => {
+    await preview(await openFixture(DOCUMENT));
+
+    const before = await evaluate<FrameState>(pageInFrame('copy', false, { w: 800, h: 600 }));
+    assert.ok(before.styled, 'the copy came out with no stylesheet, so nothing about its layout can be measured');
+    assert.strictEqual(before.visibility, 'visible', 'the page was held back in a frame that has a size');
+
+    await evaluate(sizeFrame('copy', 300, 150));
+    const between = await evaluate<FrameState>(frameState('copy'));
+    assert.deepStrictEqual(between.frame, { w: 300, h: 150 }, 'the frame never lost its size, so there is nothing to test');
+    assert.strictEqual(between.visibility, 'hidden', `the miniature is on screen: ${JSON.stringify(between)}`);
+    assert.deepStrictEqual(between.shell, before.shell, 'the page was laid out again for a size it is about to lose');
+
+    await evaluate(sizeFrame('copy', 800, 600));
+    await waitFor('the page to come back', `${frameState('copy')}.visibility === 'visible'`);
+    assert.deepStrictEqual((await evaluate<FrameState>(frameState('copy'))).shell, before.shell);
+  });
+
+  // The glitch in #72. A page that is rebuilt puts back everything it can, and
+  // still costs the reader whatever it cannot: the click they were making, the
+  // word they had found, a frame or a second of a half-drawn page. None of these
+  // actions changes the document, so none of them may touch the page.
+  test('leaves the page alone when only the focus moves', async () => {
+    const doc = await openFixture(LONG_DOCUMENT);
+    const other = await openFixture(DOCUMENT);
+    await previewBeside(doc);
+    await evaluate(MARK_PAGE);
+
+    const unchanged = async (what: string): Promise<void> => {
+      await pause();
+      assert.ok(await evaluate<boolean>(PAGE_IS_MARKED), `${what} rebuilt the preview, with nothing changed`);
+    };
+    await vscode.commands.executeCommand('workbench.action.focusSecondEditorGroup');
+    await unchanged('moving into the preview');
+    await vscode.commands.executeCommand('workbench.action.focusFirstEditorGroup');
+    await unchanged('moving back to the editor');
+    await doc.save();
+    await unchanged('saving an unchanged file');
+    // The control. Without it this test passes for a preview that has stopped
+    // updating altogether.
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(doc.uri, new vscode.Position(0, 0), 'An opening line.\n\n');
+    await vscode.workspace.applyEdit(edit);
+    await waitFor('an edit to reach the page', `!(${PAGE_IS_MARKED})`);
+    await vscode.window.showTextDocument(other, { viewColumn: vscode.ViewColumn.One });
+    await shows(other);
+  });
+
+  test('comes back to its tab the way it was left', async () => {
+    const doc = await openFixture(LONG_DOCUMENT);
+    const code = await vscode.workspace.openTextDocument({ language: 'plaintext', content: 'something else' });
+    await previewBeside(doc);
+    await evaluate(scrollTo(2500));
+    await evaluate(MARK_PAGE);
+    // Every size the frame passes through while the tab is away, and what the
+    // page looked like at each. VS Code 1.134 gives a frame back at 300x150 and
+    // sizes it afterwards; later versions never let go of the size, and then the
+    // list stays empty and there was nothing to get wrong.
+    await evaluate(
+      `(() => {
+        const view = document.defaultView;
+        const shell = document.querySelector('.shell');
+        const width = shell.getBoundingClientRect().width;
+        view.graphiteTestSizes = [];
+        view.addEventListener('resize', () => {
+          if (view.innerWidth !== 300 || view.innerHeight !== 150) return;
+          view.graphiteTestSizes.push({
+            hidden: view.getComputedStyle(shell).visibility === 'hidden',
+            kept: shell.getBoundingClientRect().width === width,
+          });
+        });
+      })()`
+    );
+
+    await vscode.window.showTextDocument(code, { viewColumn: vscode.ViewColumn.Two, preview: false });
+    await pause();
+    await vscode.commands.executeCommand('workbench.action.openEditorAtIndex', 0);
+    await pause(800);
+
+    assert.ok(await evaluate<boolean>(PAGE_IS_MARKED), 'the preview was rebuilt on the way back to its tab');
+    assert.strictEqual(await evaluate<number>(SCROLL_TOP), 2500, 'the reader was moved');
+    const unsized = await evaluate<{ hidden: boolean; kept: boolean }[]>('document.defaultView.graphiteTestSizes');
+    assert.ok(
+      unsized.every((frame) => frame.hidden && frame.kept),
+      `the preview was drawn in a frame that had no size: ${JSON.stringify(unsized)}`
+    );
+  });
+
+  test('keeps each document at its own place', async () => {
+    const first = await openFixture(LONG_DOCUMENT);
+    const second = await openFixture(LONG_DOCUMENT);
+    await previewBeside(first);
+    await evaluate(scrollTo(3000));
+    await pause();
+
+    await vscode.window.showTextDocument(second, { viewColumn: vscode.ViewColumn.One, preview: false });
+    await shows(second);
+    assert.strictEqual(await evaluate<number>(SCROLL_TOP), 0, 'a document opened for the first time did not start at its top');
+    await evaluate(scrollTo(200));
+    await pause();
+
+    await vscode.window.showTextDocument(first, { viewColumn: vscode.ViewColumn.One, preview: false });
+    await shows(first);
+    assert.strictEqual(await evaluate<number>(SCROLL_TOP), 3000, 'the reader came back to somebody else\'s place');
+  });
+
+  // A picture has no height until it arrives, and all of them arrive again on
+  // every page. The place was put back before they had, and moved when they came.
+  test('keeps a reader below pictures where they were, through an edit', async () => {
+    await vscode.workspace.fs.createDirectory(FIXTURES);
+    await vscode.workspace.fs.writeFile(
+      vscode.Uri.joinPath(FIXTURES, 'tall.svg'),
+      Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="700"><rect width="300" height="700" fill="teal"/></svg>', 'utf8')
+    );
+    const doc = await openFixture(`# ${HEADING}\n\n${'![tall](tall.svg)\n\n'.repeat(3)}## Below\n\n${'Filler.\n\n'.repeat(80)}`);
+    await previewBeside(doc);
+    const arrived = `[...document.images].every((img) => img.complete && img.naturalHeight === 700)`;
+    await waitFor('the pictures to arrive', arrived);
+    const placed = await evaluate<Placement>(scrollToHeading('body-below', 40, 'body-below'));
+    assert.strictEqual(Math.round(placed.anchor), 40, `the heading could not be scrolled into place: ${JSON.stringify(placed)}`);
+    await pause();
+    await evaluate(MARK_PAGE);
+
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(doc.uri, new vscode.Position(doc.lineCount, 0), '\nA line at the end.\n');
+    await vscode.workspace.applyEdit(edit);
+    await waitFor('the edit to reach the page', `!(${PAGE_IS_MARKED}) && ${arrived}`);
+    await pause();
+    const top = await evaluate<number>(
+      `document.getElementById('below').getBoundingClientRect().top - document.getElementById('contentPane').getBoundingClientRect().top`
+    );
+    assert.strictEqual(Math.round(top), 40, 'the pictures moved the reader when they came back');
+  });
+
+  // VS Code swaps a new page in when it loads or 200 ms after writing it, and
+  // every page shares the one timer. So a page whose load event is still to come
+  // when the next one is written cancels the next one's timer, and the next one
+  // is never shown. A document with large pictures does that at the right moment;
+  // this page is made to do it at every moment.
+  test('gives way to the next document even while this one is still loading', async () => {
+    const first = await openFixture(DOCUMENT);
+    const second = await openFixture(LONG_DOCUMENT);
+    await previewBeside(first);
+    await evaluate(
+      `(() => {
+        const view = document.defaultView;
+        view.setInterval(() => view.dispatchEvent(new view.Event('load')), 1);
+      })()`
+    );
+    await vscode.window.showTextDocument(second, { viewColumn: vscode.ViewColumn.One, preview: false });
+    await shows(second);
   });
 
   test('sets mermaid drawing, and the drawing is the diagram', async () => {

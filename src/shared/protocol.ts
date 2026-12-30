@@ -23,6 +23,18 @@ export interface TocNode {
 
 /** Everything the webview needs to draw its outline, sent once at load. */
 export interface PreviewData {
+  /**
+   * This page's number. The page sends it back with whatever the reader does in
+   * it — see WebviewToHost.
+   */
+  page: number;
+  /**
+   * Which document this page shows. The page files what the reader arranges
+   * under it, since one panel goes on to show many documents.
+   */
+  document: string;
+  /** The heading to open at, when a link into this document is what opened it. */
+  fragment?: string | undefined;
   headings: TocNode[];
   tables: TocNode[];
   diagrams: TocNode[];
@@ -37,8 +49,17 @@ export interface PreviewData {
  * pass the request on and let the page flip what it holds. A `collapsed:
  * boolean` from the host would be a second copy of that state, and a second
  * copy is a thing that can disagree.
+ *
+ * `shown` follows every page the host sets, and what it means is in when it
+ * arrives: VS Code keeps a message back until the page it is for has replaced
+ * the one before it. The guard in src/webviewHtml.ts is what listens for it.
+ *
+ * `goTo` is a link into the document already on screen, written as a link to its
+ * file. There is no page to open at the heading, so this one is asked to move.
  */
 export type HostToWebview =
+  | { type: 'shown' }
+  | { type: 'goTo'; fragment: string }
   | { type: 'contentWidth'; value: number }
   | { type: 'animation'; value: boolean }
   | { type: 'toggleOutline' };
@@ -52,10 +73,14 @@ export type HostToWebview =
  * exact question the Output Channel is opened to answer. The host treats the
  * message as hostile in both directions: bounded, one-lined, and never given a
  * stack it could not have earned. See `oneLine` in src/logger.ts.
+ *
+ * The other two carry the `page` they were sent from. A line number and a
+ * relative link both mean something only in the document that page was showing,
+ * and a click can still be on its way when the preview moves to another.
  */
 export type WebviewToHost =
-  | { type: 'toggleTask'; line: number; checked: boolean }
-  | { type: 'openLink'; href: string }
+  | { type: 'toggleTask'; page: number; line: number; checked: boolean }
+  | { type: 'openLink'; page: number; href: string }
   | { type: 'log'; level: 'info' | 'warn' | 'error'; message: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -88,8 +113,9 @@ function matchesVariant(
 }
 
 const webviewToHostCheckers: Record<WebviewToHost['type'], (v: Record<string, unknown>) => boolean> = {
-  toggleTask: (v) => typeof v.line === 'number' && typeof v.checked === 'boolean',
-  openLink: (v) => typeof v.href === 'string',
+  toggleTask: (v) =>
+    typeof v.page === 'number' && typeof v.line === 'number' && typeof v.checked === 'boolean',
+  openLink: (v) => typeof v.page === 'number' && typeof v.href === 'string',
   // The level is checked against the three names this union admits rather than
   // for being a string: the host maps it onto a fixed set of channel methods,
   // and a string that is not one of the three has nowhere to go.
@@ -98,6 +124,8 @@ const webviewToHostCheckers: Record<WebviewToHost['type'], (v: Record<string, un
 };
 
 const hostToWebviewCheckers: Record<HostToWebview['type'], (v: Record<string, unknown>) => boolean> = {
+  shown: () => true,
+  goTo: (v) => typeof v.fragment === 'string',
   contentWidth: (v) => typeof v.value === 'number',
   // A boolean and not a truthy value: the page writes it straight into an
   // attribute that the stylesheet switches on by name, so `"false"` arriving as
@@ -151,6 +179,7 @@ function isTocNodeArray(value: unknown): value is TocNode[] {
  * leaving a half-drawn graph.
  */
 export function isPreviewData(value: unknown): value is PreviewData {
-  if (!isRecord(value)) return false;
+  if (!isRecord(value) || typeof value.page !== 'number' || typeof value.document !== 'string') return false;
+  if (value.fragment !== undefined && typeof value.fragment !== 'string') return false;
   return isTocNodeArray(value.headings) && isTocNodeArray(value.tables) && isTocNodeArray(value.diagrams);
 }

@@ -78,6 +78,71 @@ Feature: Task lists
       | > - [ ] quoted          |
       | > - [x] quoted, ticked  |
       | > > - [ ] doubly quoted |
+      | 1. [ ] numbered         |
+      | 2) [x] numbered, ticked |
+      | > 10. [ ] quoted number |
+      | - 1. [ ] both at once   |
+
+  # The bullet and its text do not have to share a line, and the box is with the
+  # text. Taken from the bullet, the line held nothing to tick.
+  Scenario: A box is editable when its bullet is on the line above
+    Given a markdown document:
+      """
+      -
+        [ ] a task that starts late
+      """
+    When the preview renders it
+    Then the preview shows 1 task item
+    And every checkbox can be toggled in the source file
+
+  # What the box is drawn for is as much of the promise as what a click on it
+  # does. None of these is a list item, so none has a line to write back to. Each
+  # was drawn as a box all the same and given the line of the last list item
+  # above it, which a click then changed. The list is in the document to be that
+  # item, and its one box is what says the page still draws them.
+  Scenario Outline: Brackets outside a list item are text
+    Given a markdown document:
+      """
+      - [ ] pay rent
+
+      <text>
+      """
+    When the preview renders it
+    Then the preview shows 1 task item
+    And every checkbox can be toggled in the source file
+    And the preview shows the text "[ ] not a task"
+
+    Examples:
+      | text                 |
+      | [ ] not a task       |
+      | ## [ ] not a task    |
+      | > [ ] not a task     |
+
+  Scenario: Brackets in a table cell are text
+    Given a markdown document:
+      """
+      - [ ] pay rent
+
+      | paid   | who  |
+      | ------ | ---- |
+      | [ ] no | Asha |
+      | [x] ok | Ravi |
+      """
+    When the preview renders it
+    Then the preview shows 1 task item
+    And the preview shows the text "[ ] no"
+    And the preview shows the text "[x] ok"
+
+  Scenario: Only the first paragraph of an item is a task
+    Given a markdown document:
+      """
+      - [ ] the task
+
+        [ ] a note about it
+      """
+    When the preview renders it
+    Then the preview shows 1 task item
+    And the preview shows the text "[ ] a note about it"
 
   Scenario: A plain list is left alone
     Given a markdown document:

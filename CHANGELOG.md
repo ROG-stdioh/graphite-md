@@ -7,6 +7,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The preview is set in DM Sans and DM Mono, and nothing else.** It used to
+  take whichever serif your machine had for text, the system's sans for tables
+  and the outline, and a third face for code. Both fonts come with the
+  extension, so a document looks the same on every machine. Diagrams use them
+  too. Math keeps KaTeX's own fonts.
+- **A link to another file opens beside the preview**, not on top of it. If the
+  link names a heading, the file opens at that heading.
+  ([#77](https://github.com/ROG-stdioh/graphite-md/issues/77))
+
+### Fixed
+
+- **Clicking in or out of the preview no longer makes it flash.** The page was
+  built again on every change of focus, whether or not anything had changed.
+  Now it is built again only when the document, or a setting it was built with,
+  has changed. That includes `graphiteMd.typographer`, which used to wait for
+  the next change of focus before it reached an open preview.
+  ([#72](https://github.com/ROG-stdioh/graphite-md/issues/72))
+- **An edit no longer makes the page jump.** The page is replaced after each
+  edit, and the new one could show before its styles, fonts, pictures or
+  diagrams were ready. They now come with the page, or their room is held until
+  they arrive. An outline you folded stays folded, and a `<details>` you opened
+  stays open. ([#72](https://github.com/ROG-stdioh/graphite-md/issues/72))
+- **Each file keeps its own place.** All files shown in one preview shared a
+  scroll position and a set of folded sections, so a file opened for the first
+  time could start halfway down with a section already folded.
+  ([#72](https://github.com/ROG-stdioh/graphite-md/issues/72))
+- **The preview no longer stays on the file you just left**, or on the text from
+  before your last edit. It could when a page with large pictures was still
+  loading as the next one was shown.
+  ([#72](https://github.com/ROG-stdioh/graphite-md/issues/72))
+- **Coming back to the preview's tab no longer shows a miniature of the page
+  first**, on VS Code 1.134.
+  ([#72](https://github.com/ROG-stdioh/graphite-md/issues/72))
+- **Ticking a checkbox changes that checkbox, or nothing.** A `[ ]` in a table, a
+  heading or a paragraph was drawn as a box, and ticking it changed the list item
+  above. With the file's tab closed and the file changed on disk, a click could
+  land in the middle of a word. A box is now drawn only in a list item, and a
+  click is refused if the file has moved on.
+  ([#73](https://github.com/ROG-stdioh/graphite-md/issues/73))
+- **Checkboxes in numbered lists can be ticked.** They were drawn, but a click
+  never reached the file.
+  ([#73](https://github.com/ROG-stdioh/graphite-md/issues/73))
+- **The preview follows its file after the file's tab is closed.** Changes on
+  disk used to be missed.
+  ([#73](https://github.com/ROG-stdioh/graphite-md/issues/73))
+- **A link to a heading works here if it works on GitHub.** Headings with an
+  emoji, an `&`, a link or bold text in them now get GitHub's anchor, the title
+  has one too, and `#top` goes to the top. Links written for the old anchors
+  still work. ([#77](https://github.com/ROG-stdioh/graphite-md/issues/77))
+- **Following a link opens what its target is folded away in.** So does picking
+  a table or a diagram in the outline, which used to scroll to nothing if the
+  section was folded.
+  ([#77](https://github.com/ROG-stdioh/graphite-md/issues/77))
+
 ## [0.3.0] - 2026-10-05
 
 The outline folds away, front matter renders as a table, and the preview stops

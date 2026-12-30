@@ -270,6 +270,69 @@ Feature: Reading a document
       | a-b-and-c |
       | foo_bar   |
 
+  # GitHub drops what is not part of a name and then turns every space that is
+  # left into a hyphen, one for one. So whatever was dropped from between two
+  # spaces leaves two hyphens behind, and an emoji at the front leaves one. The
+  # hyphens used to be tidied away here, and a link copied from GitHub went
+  # nowhere. The gear is an emoji written as two characters, and GitHub keeps the
+  # second, which cannot be seen.
+  Scenario: What is dropped from a heading leaves its spaces behind
+    Given a markdown document:
+      """
+      # Title
+
+      ## Q & A
+
+      ## 🚀 Getting started
+
+      ## Fast, cheap -- pick two
+
+      ## ⚙️ Settings
+      """
+    When the preview renders it
+    Then the headings are anchored at:
+      | anchor                 |
+      | q--a                   |
+      | -getting-started       |
+      | fast-cheap----pick-two |
+      | ️-settings              |
+
+  # The anchor is made from the heading's words. Its Markdown source has more in
+  # it than that, and a URL is the part that used to show.
+  Scenario: Markup in a heading stays out of its anchor
+    Given a markdown document:
+      """
+      # Title
+
+      ## Read [the docs](https://example.com/docs)
+
+      ## Using `npm run build` in **CI**
+
+      ## ![Logo](logo.png) Brand
+
+      ## Press <kbd>Esc</kbd>
+      """
+    When the preview renders it
+    Then the headings are anchored at:
+      | anchor                 |
+      | read-the-docs          |
+      | using-npm-run-build-in-ci |
+      | -brand                 |
+      | press-esc              |
+
+  Scenario: The title can be linked to as well
+    Given a markdown document:
+      """
+      # Shard Rebalancing
+
+      ## Shard Rebalancing
+      """
+    When the preview renders it
+    Then the title is anchored at "shard-rebalancing"
+    And the headings are anchored at:
+      | anchor              |
+      | shard-rebalancing-1 |
+
   # Not every heading has a name. `## !!!` has none in any rule, and the
   # fallback is ours — GitHub has no equivalent — so it is pinned here with the
   # duplicate rule that has to keep working underneath it.

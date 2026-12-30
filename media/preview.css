@@ -10,9 +10,11 @@
   --accent: #E0785A;
   --accent-soft: rgba(224,120,90,0.16);
   --accent-tint: rgba(224,120,90,0.10);
-  --serif: "Iowan Old Style", "Source Serif Pro", Georgia, "Palatino Linotype", serif;
-  --sans: -apple-system, "Segoe UI", Inter, "Helvetica Neue", Arial, sans-serif;
-  --mono: "Berkeley Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --sans: "DM Sans", sans-serif;
+  --mono: "DM Mono", monospace;
+  /* Gantt charts take their typeface from this. Mermaid defines it on a `:root`
+     inside the drawing, where there is none, and they end up in Trebuchet. */
+  --mermaid-font-family: var(--sans);
   --content-width: 60%;
 }
 
@@ -34,29 +36,37 @@ body{
    to clear, instead of against the viewport, which it does not. */
 .shell{ display:flex; flex: 1; min-height: 0; position: relative; }
 
-/* Held back by the guard in src/webviewHtml.ts, for the moment between the page
-   being written and the panel around it being laid out — during which the frame
-   is 300x150, the outline is the whole viewport and the layout underneath is
-   wrong rather than merely small.
+/* Held back while the frame has no size of its own. A frame that has never been
+   given one, or that VS Code is only now giving back, is laid out at 300x150:
+   the outline is most of the viewport and the layout underneath is wrong rather
+   than merely small. See the guard in src/webviewHtml.ts, which records the
+   last real size and takes this off with `.sized` when the panel really is
+   that small.
    Hiding the shell is not enough by itself, and that is the thing to know before
    touching any of this: `body` paints the page's own `--bg` across the whole
    frame whatever is inside it, so a page with its shell hidden is still a small
    dark rectangle in the corner of the panel, growing as the panel does. The
-   booting page paints the panel's colour instead. `--vscode-editor-background`
-   is injected into every webview and is what the editor group around the frame
-   is painted with, so a frame of any size is invisible rather than merely
-   empty, and the reveal is the panel changing colour once instead of a
-   rectangle expanding. The fallback is the page's own background, which is
-   what it was everywhere the variable is absent.
+   page paints the panel's colour instead. `--vscode-editor-background` is
+   injected into every webview and is what the editor group around the frame is
+   painted with, so a frame of any size is invisible rather than merely empty,
+   and the reveal is the panel changing colour once instead of a rectangle
+   expanding. The fallback is the page's own background, which is what it was
+   everywhere the variable is absent.
    `visibility` rather than `display`, because a page being held back still has
    to be measurable: everything main.ts reads at load — the panes' heights, what
    overflows, where the scrollbar's thumb goes — is 0/0 under `display: none`,
    and the page would come back with none of it. The root stops scrolling for
    the same window, because a page nobody can see should not offer a scrollbar,
-   and at that size it genuinely overflows. */
-html.booting{ overflow: hidden; background: var(--vscode-editor-background, var(--bg)); }
-html.booting body{ background: var(--vscode-editor-background, var(--bg)); }
-html.booting .shell{ visibility: hidden; }
+   and one held at its last real size overflows the frame. */
+@media (width: 300px) and (height: 150px){
+  html:not(.sized){ overflow: hidden; background: var(--vscode-editor-background, var(--bg)); }
+  html:not(.sized) body{
+    background: var(--vscode-editor-background, var(--bg));
+    width: var(--held-width, auto);
+    height: var(--held-height, 100%);
+  }
+  html:not(.sized) .shell{ visibility: hidden; }
+}
 
 /* ---------- generic scroll-wrap ---------- */
 .scroll-wrap{ position: relative; min-height: 0; overflow: hidden; }
@@ -84,16 +94,16 @@ html.booting .shell{ visibility: hidden; }
    aspect ratio while the width is being capped. */
 .content-pane img{ max-width: 100%; height: auto; }
 
-.doc-title{ font-family: var(--serif); font-size: 34px; font-weight: 600; letter-spacing: -.01em; margin: 0 0 8px; color: var(--ink); }
-.doc-sub{ color: var(--ink-soft); font-size: 15.5px; margin: 0 0 34px; line-height: 1.55; font-family: var(--serif); }
+.doc-title{ font-size: 34px; font-weight: 600; line-height: 1.2; letter-spacing: -.01em; margin: 0 0 8px; color: var(--ink); }
+.doc-sub{ color: var(--ink-soft); font-size: 15.5px; margin: 0 0 34px; line-height: 1.55; }
 
 .section{ margin-bottom: 4px; }
 /* chevron hangs in the left margin so heading text lines up flush with the
    paragraph text below it, instead of being pushed right */
-.section-head{ position: relative; cursor: pointer; padding: 6px 0; }
-h2.section-head{ font-family: var(--serif); font-size: 22px; font-weight: 600; margin: 30px 0 4px; color: var(--ink); }
-h3.section-head{ font-family: var(--serif); font-size: 17px; font-weight: 600; margin: 22px 0 4px; color: var(--ink); }
-h4.section-head, h5.section-head, h6.section-head{ font-family: var(--serif); font-size: 15px; font-weight: 600; margin: 18px 0 4px; color: var(--ink); }
+.section-head{ position: relative; cursor: pointer; padding: 6px 0; line-height: 1.2; }
+h2.section-head{ font-size: 22px; font-weight: 600; margin: 30px 0 4px; color: var(--ink); }
+h3.section-head{ font-size: 17px; font-weight: 600; margin: 22px 0 4px; color: var(--ink); }
+h4.section-head, h5.section-head, h6.section-head{ font-size: 15px; font-weight: 600; margin: 18px 0 4px; color: var(--ink); }
 .section-head .chev{
   position: absolute;
   left: -22px;
@@ -107,8 +117,8 @@ h4.section-head, h5.section-head, h6.section-head{ font-family: var(--serif); fo
 .section-head:hover .chev{ color: var(--accent); }
 .section-body.collapsed{ display:none; }
 
-.content-pane p{ font-family: var(--serif); font-size: 15.5px; line-height: 1.7; color: var(--ink-soft); margin: 12px 0; }
-.content-pane ul, .content-pane ol{ font-family: var(--serif); font-size: 15.5px; line-height: 1.7; color: var(--ink-soft); margin: 12px 0; padding-left: 1.4em; }
+.content-pane p{ font-size: 15.5px; line-height: 1.7; color: var(--ink-soft); margin: 12px 0; }
+.content-pane ul, .content-pane ol{ font-size: 15.5px; line-height: 1.7; color: var(--ink-soft); margin: 12px 0; padding-left: 1.4em; }
 .content-pane li{ margin: 4px 0; }
 .content-pane li.task-list-item{ list-style: none; }
 .task-checkbox{
@@ -134,7 +144,11 @@ h4.section-head, h5.section-head, h6.section-head{ font-family: var(--serif); fo
   border-width: 0 2px 2px 0;
   transform: rotate(45deg);
 }
-.content-pane code{ font-family: var(--mono); font-size: 13px; background: var(--bg-code); padding: 1px 5px; border-radius: 4px; color: #E89474; }
+/* No synthesis, because DM Mono's 500 is a real cut and the browser would thicken
+   it again for bold. */
+.content-pane :is(code, pre, kbd, samp, tt){ font-family: var(--mono); font-synthesis: none; }
+.content-pane :is(button, input, select, textarea){ font-family: inherit; }
+.content-pane code{ font-size: 13px; background: var(--bg-code); padding: 1px 5px; border-radius: 4px; color: #E89474; }
 .content-pane pre{ background: var(--bg-code); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; overflow-x: auto; margin: 14px 0; }
 .content-pane pre code{ background: none; padding: 0; color: var(--ink); font-size: 13px; line-height: 1.6; }
 
@@ -146,7 +160,7 @@ h4.section-head, h5.section-head, h6.section-head{ font-family: var(--serif); fo
    not what the Tables outline keys off either — that follows the id the
    renderer gives every table, raw or not. So a table can be neither unstyled
    nor missing from the outline, whatever produced it. */
-.content-pane table{ border-collapse: collapse; width: 100%; margin: 16px 0; font-family: var(--sans); font-size: 13.5px; }
+.content-pane table{ border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 13.5px; }
 .content-pane th, .content-pane td{ border: 1px solid var(--border-strong); padding: 8px 12px; text-align: left; vertical-align: middle; }
 .content-pane th{ background: var(--bg-sidebar); font-weight: 600; color: var(--ink); }
 .content-pane td{ color: var(--ink-soft); }
@@ -182,7 +196,9 @@ h4.section-head, h5.section-head, h6.section-head{ font-family: var(--serif); fo
 /* math — rendered server-side by KaTeX (see src/markdown.ts), styled here.
    .katex-display is KaTeX's own class for block ($$...$$) math; plain .katex
    is what's left for inline ($...$) math, so we key directly off those
-   instead of adding our own wrapper markup. */
+   instead of adding our own wrapper markup.
+   KaTeX sets its own typeface, and it is the one kind of text here that has to:
+   every symbol is placed by the measurements of KaTeX's fonts. */
 .katex-display{
   background: var(--bg-code);
   border: 1px solid var(--border);
@@ -192,8 +208,6 @@ h4.section-head, h5.section-head, h6.section-head{ font-family: var(--serif); fo
   overflow-x: auto;
 }
 .katex{
-  font-family: var(--serif) !important;
-  font-style: italic;
   color: var(--ink) !important;
   background: var(--bg-code);
   padding: 1px 7px;
@@ -205,6 +219,15 @@ h4.section-head, h5.section-head, h6.section-head{ font-family: var(--serif); fo
 .katex-display .katex{ background: none; padding: 0; border-radius: 0; }
 
 /* mermaid */
+/* While mermaid is still drawing, a box keeps the height its diagram had on the
+   page this one replaced, and does not show the diagram's source in it. Both
+   are what a reader saw change shape after every edit. main.ts takes the class
+   off when the drawing is over, so a diagram that could not be drawn still
+   shows its text. */
+body.drawing .mermaid{ overflow: hidden; }
+body.drawing .mermaid:not(:has(svg)){ color: transparent; }
+/* The one label mermaid has no setting for. */
+.sequenceNumber{ font-family: var(--sans); }
 .mermaid{ margin: 16px 0; background: var(--bg-code); border: 1px solid var(--border); border-radius: 8px; padding: 14px; overflow-x: auto; }
 
 /* callout / blockquote — rounded, orange rail, background dissolves via a
@@ -239,7 +262,6 @@ h4.section-head, h5.section-head, h6.section-head{ font-family: var(--serif); fo
   position: relative;
   z-index: 1;
   margin: 0;
-  font-family: var(--serif);
   font-style: italic;
   color: var(--ink-soft);
 }
@@ -247,8 +269,8 @@ h4.section-head, h5.section-head, h6.section-head{ font-family: var(--serif); fo
 /* headings/lists/code that appear inside a quote are not .section-heads,
    so give them explicit styling instead of browser defaults */
 .callout h1, .callout h2, .callout h3, .callout h4, .callout h5, .callout h6{
-  font-family: var(--serif);
   font-weight: 600;
+  line-height: 1.2;
   color: var(--ink);
   margin: 14px 0 6px;
 }
@@ -288,8 +310,12 @@ body[data-anim="smooth"] .toc-pane-wrap .toc-pane{ width: 300px; }
    go away with its colour: the pane would keep a one-pixel box and the reading
    column would end a pixel short of the window for as long as the outline was
    folded. */
-body[data-anim="smooth"] .toc-pane-wrap.collapsed{ width: 0; border-left-width: 0; border-left-color: transparent; }
-body[data-anim="instant"] .toc-pane-wrap.collapsed{ display: none; }
+body[data-anim="smooth"] .toc-pane-wrap.collapsed,
+.outline-collapsed body[data-anim="smooth"] .toc-pane-wrap{ width: 0; border-left-width: 0; border-left-color: transparent; }
+/* `.outline-collapsed` is the same fold, put on the root by the inline script in
+   src/webviewHtml.ts for a page that starts folded. */
+body[data-anim="instant"] .toc-pane-wrap.collapsed,
+.outline-collapsed body[data-anim="instant"] .toc-pane-wrap{ display: none; }
 .toc-pane{ padding: 22px 14px; }
 .toc-pane .pane-label{ font-size: 10.5px; color: var(--muted); font-weight: 600; margin-bottom: 12px; padding-left: 4px; }
 
@@ -404,7 +430,7 @@ body[data-anim="instant"] .toc-pane-wrap.collapsed{ display: none; }
    and a <kbd> would read as ordinary body text with nothing to say it is a
    key. */
 .content-pane kbd{
-  font-family: var(--mono); font-size: 12px; color: var(--ink);
+  font-size: 12px; color: var(--ink);
   background: var(--bg-code); border: 1px solid var(--border-strong);
   border-bottom-width: 2px; border-radius: 4px; padding: 1px 5px;
 }
@@ -413,7 +439,7 @@ body[data-anim="instant"] .toc-pane-wrap.collapsed{ display: none; }
 .content-pane figure{ margin: 18px 0; }
 .content-pane figcaption{
   margin-top: 6px; text-align: center;
-  font-family: var(--serif); font-style: italic; font-size: 13px; color: var(--muted);
+  font-style: italic; font-size: 13px; color: var(--muted);
 }
 .content-pane details{
   background: var(--bg-code); border: 1px solid var(--border);
@@ -435,7 +461,6 @@ body[data-anim="instant"] .toc-pane-wrap.collapsed{ display: none; }
   border-top: 1px solid var(--border);
   margin: 44px 0 0;
   padding: 18px 0 0;
-  font-family: var(--serif);
   font-size: 13.5px;
   color: var(--ink-soft);
 }

@@ -23,6 +23,36 @@ let currentPanel: vscode.WebviewPanel | undefined;
 let currentDoc: vscode.TextDocument | undefined;
 
 /**
+ * What the page on screen was built from.
+ *
+ * Assigning `webview.html` throws the page away and loads another, and on a
+ * slow machine the reader watches it happen: the top of the document, diagrams
+ * as raw text, an empty outline, then the page again (#72). So a render has to
+ * be able to tell that it would only rebuild the page already there, and this
+ * is everything that reaches the page through that assignment. The reading
+ * width and the fold's speed are not in it: they are pushed to the live page.
+ *
+ * The text rather than `document.version`, which starts again from 1 when a
+ * file is closed and reopened, and would then call a changed file unchanged.
+ */
+interface RenderedPage {
+  /** The page's own number, which its messages carry back — see WebviewToHost. */
+  page: number;
+  uri: string;
+  source: string;
+  remoteImages: boolean;
+  typographer: boolean;
+}
+let rendered: RenderedPage | undefined;
+let lastPage = 0;
+
+/** Watches the folder the document is in — see `watchSource`. */
+let sourceWatcher: vscode.FileSystemWatcher | undefined;
+
+/** The heading a clicked link is on its way to, until its document is on the page. */
+let linkedHeading: { uri: string; fragment: string } | undefined;
+
+/**
  * What has already been said about the document on screen.
  *
  * Both are keyed on the document and reset when the preview moves to another
@@ -113,13 +143,16 @@ function logFromWebview(level: 'info' | 'warn' | 'error', message: string): void
  * dropping it: a render reads the document rather than a queue of edits, so the
  * one that runs when the panel comes back carries every change that happened
  * while it was away. `onDidChangeViewState` is where that one is triggered.
+ *
+ * Saving a file with nothing changed arrives here as a change event too, which
+ * is one of the reasons the render at the end is conditional.
  */
 function scheduleRender(context: vscode.ExtensionContext): void {
   cancelScheduledRender();
   renderTimer = setTimeout(() => {
     renderTimer = undefined;
     if (currentPanel?.visible !== true) return;
-    renderIntoPanel(context);
+    renderIfStale(context);
   }, RENDER_DEBOUNCE_MS);
 }
 
@@ -127,6 +160,58 @@ function cancelScheduledRender(): void {
   if (renderTimer === undefined) return;
   clearTimeout(renderTimer);
   renderTimer = undefined;
+}
+
+/** Points the preview at a document. The render is the caller's to ask for. */
+function track(context: vscode.ExtensionContext, doc: vscode.TextDocument): void {
+  const moved = doc.uri.toString() !== currentDoc?.uri.toString();
+  currentDoc = doc;
+  if (currentPanel) currentPanel.title = path.basename(doc.fileName);
+  if (moved || !sourceWatcher) watchSource(context, doc.uri);
+}
+
+/**
+ * Hears of the file changing on disk while it is open in no tab.
+ *
+ * An open document is VS Code's to keep in step with its file, and says so
+ * through `onDidChangeTextDocument`. A closed one is nobody's: a `git checkout`
+ * or another editor changed the file, and the preview went on showing the text
+ * it had (#73).
+ */
+function watchSource(context: vscode.ExtensionContext, uri: vscode.Uri): void {
+  sourceWatcher?.dispose();
+  sourceWatcher = undefined;
+  // Undefined for a scheme with no file system behind it, such as an untitled
+  // document or a notebook cell, and there is nothing there to watch.
+  if (vscode.workspace.fs.isWritableFileSystem(uri.scheme) === undefined) return;
+
+  // The folder and a comparison rather than the name. A pattern is a glob, and
+  // `[draft].md` is a name that is not the glob it looks like.
+  const folder = new vscode.RelativePattern(vscode.Uri.joinPath(uri, '..'), '*');
+  const changed = (file: vscode.Uri): void => {
+    if (file.toString() === uri.toString() && currentDoc?.isClosed === true) scheduleRender(context);
+  };
+  sourceWatcher = vscode.workspace.createFileSystemWatcher(folder);
+  sourceWatcher.onDidChange(changed);
+  // Plenty of tools save by writing a new file over the old one.
+  sourceWatcher.onDidCreate(changed);
+}
+
+/**
+ * The document the preview is showing, as it is now.
+ *
+ * VS Code closes a document some time after its last tab goes. The object lives
+ * on with the text it had at that moment, so reading it is reading the past.
+ * Opening it again reads the file, and gives back an object that follows it. An
+ * untitled document has no file, and its last text is all there is of it.
+ */
+async function sourceDocument(): Promise<vscode.TextDocument | undefined> {
+  const doc = currentDoc;
+  if (!doc?.isClosed || doc.isUntitled) return doc;
+  const reopened = await vscode.workspace.openTextDocument(doc.uri);
+  // The preview can have moved to another document while this one was read.
+  if (currentDoc === doc) currentDoc = reopened;
+  return currentDoc;
 }
 
 export function activate(context: vscode.ExtensionContext) {
@@ -162,7 +247,7 @@ export function activate(context: vscode.ExtensionContext) {
       vscode.window.showInformationMessage('Open a Markdown file first.');
       return;
     }
-    currentDoc = editor.document;
+    track(context, editor.document);
 
     if (currentPanel) {
       currentPanel.reveal(column);
@@ -182,22 +267,27 @@ export function activate(context: vscode.ExtensionContext) {
           // `form-action 'none'` as well; this is the mechanism that stops the
           // form being interactive at all.
           enableForms: false,
-          localResourceRoots: resourceRoots(context, currentDoc),
+          localResourceRoots: resourceRoots(context, editor.document),
           retainContextWhenHidden: true,
         }
       );
 
       currentPanel.onDidDispose(() => {
         currentPanel = undefined;
+        rendered = undefined;
+        sourceWatcher?.dispose();
+        sourceWatcher = undefined;
         cancelScheduledRender();
         log.info('preview closed');
       });
 
       // The other half of the debounce's skip above: a panel that was hidden
       // while the document changed is showing content from before the edits, so
-      // it renders once on the way back — however many edits it missed.
+      // it renders once on the way back — however many edits it missed. The
+      // event also fires when only the focus moved, with nothing hidden and
+      // nothing missed, and then there is nothing to do.
       currentPanel.onDidChangeViewState((e) => {
-        if (e.webviewPanel.visible) renderIntoPanel(context);
+        if (e.webviewPanel.visible) renderIfStale(context);
       });
 
       // `message` arrives as `any` — onDidReceiveMessage is typed that way, and
@@ -208,13 +298,20 @@ export function activate(context: vscode.ExtensionContext) {
         if (!isWebviewToHost(message)) return;
         const doc = currentDoc;
         if (!doc) return;
+        // From a page that has been replaced since. What it asks for is about
+        // the document that page was showing, and the preview has moved on.
+        if ('page' in message && message.page !== rendered?.page) return;
         // A switch with no default, so switch-exhaustiveness-check — the rule
         // this boundary exists to give work to — fails the build when a variant
         // is added here and not handled. An if/else would compile: the else
         // branch would just quietly become "everything that is not toggleTask".
         switch (message.type) {
           case 'toggleTask':
-            toggleTaskAt(doc, message.line, message.checked);
+            toggleTask(context, message.line, message.checked).catch((err: unknown) => {
+              log.error(`failed to change a task in ${oneLine(path.basename(doc.fileName))}`, err);
+              // The box on the page changed when it was clicked. The file did not.
+              renderIntoPanel(context);
+            });
             return;
           case 'openLink':
             // Not `void openLink(...)`: that discards rejections, and openLink
@@ -233,10 +330,10 @@ export function activate(context: vscode.ExtensionContext) {
       });
 
       maybeShowWidthTip(context);
-      log.info(`preview opened · tracking ${oneLine(path.basename(currentDoc.fileName))}`);
+      log.info(`preview opened · tracking ${oneLine(path.basename(editor.document.fileName))}`);
     }
 
-    renderIntoPanel(context);
+    renderIfStale(context);
   };
 
   context.subscriptions.push(
@@ -280,11 +377,14 @@ export function activate(context: vscode.ExtensionContext) {
     // switch which document the preview tracks when focus moves to another markdown file.
     // Not debounced: focus moving is a deliberate act, not something that arrives
     // in a burst, and it needs the immediate feedback the keystrokes do not.
+    //
+    // A hidden panel only has its title moved along. It renders when it is shown
+    // again, like one that missed an edit.
     vscode.window.onDidChangeActiveTextEditor((editor) => {
       if (currentPanel && editor && editor.document.languageId === 'markdown') {
-        currentDoc = editor.document;
+        track(context, editor.document);
         cancelScheduledRender();
-        renderIntoPanel(context);
+        if (currentPanel.visible) renderIfStale(context);
       }
     }),
 
@@ -310,8 +410,14 @@ export function activate(context: vscode.ExtensionContext) {
       // the page's CSP, which is part of the document, so changing it needs a
       // new one. Scroll position is lost, which is the honest cost of changing
       // what the page is allowed to load.
-      if (currentPanel && e.affectsConfiguration('graphiteMd.remoteImages')) {
-        renderIntoPanel(context);
+      //
+      // The typographer rewrites the document's own text, so it takes the same
+      // route. A hidden panel catches up when it is shown.
+      if (
+        currentPanel?.visible === true &&
+        (e.affectsConfiguration('graphiteMd.remoteImages') || e.affectsConfiguration('graphiteMd.typographer'))
+      ) {
+        renderIfStale(context);
       }
     })
   );
@@ -472,15 +578,71 @@ function maybeShowWidthTip(context: vscode.ExtensionContext): void {
     });
 }
 
-function toggleTaskAt(doc: vscode.TextDocument, lineIndex: number, checked: boolean): void {
-  if (lineIndex < 0 || lineIndex >= doc.lineCount) return;
-  const startCol = taskMarkerColumn(doc.lineAt(lineIndex).text);
-  if (startCol === undefined) return; // source drifted since render (user kept typing) — just skip, next render will resync
+/**
+ * Ticks or unticks one task in the source.
+ *
+ * `line` is a place in the text the page was built from, so it is only used
+ * where that text is still what the document says: everything down to the end of
+ * the line has to be the same. A document that has changed above the box moved
+ * it, and finding some other box on that line is how the wrong text got edited
+ * (#73). Then nothing is changed, and the page is drawn again from the document
+ * as it is, which also takes back the tick it drew when it was clicked.
+ */
+async function toggleTask(context: vscode.ExtensionContext, line: number, checked: boolean): Promise<void> {
+  const shown = rendered;
+  const doc = await sourceDocument();
+  if (!shown || !doc) return;
 
-  const range = new vscode.Range(lineIndex, startCol, lineIndex, startCol + 3);
+  const start = taskOffset(doc, line, shown.source);
+  // An untitled document that was closed has nowhere left to be edited.
+  if (start === undefined || doc.isClosed) {
+    renderIntoPanel(context);
+    return;
+  }
+
+  const box = checked ? '[x]' : '[ ]';
   const edit = new vscode.WorkspaceEdit();
-  edit.replace(doc.uri, range, checked ? '[x]' : '[ ]');
-  vscode.workspace.applyEdit(edit);
+  edit.replace(doc.uri, new vscode.Range(doc.positionAt(start), doc.positionAt(start + box.length)), box);
+  if (!(await vscode.workspace.applyEdit(edit))) {
+    renderIntoPanel(context);
+    return;
+  }
+  // The page drew the tick itself, so it is already the page this text makes.
+  // Saying so is what saves rebuilding it for every box a reader ticks.
+  const source = shown.source.slice(0, start) + box + shown.source.slice(start + box.length);
+  if (rendered === shown && doc.getText() === source) rendered = { ...shown, source };
+}
+
+/**
+ * Where a task's box starts in the document, given the text its line was counted
+ * in, or `undefined` when that is no longer the text up to there.
+ */
+function taskOffset(doc: vscode.TextDocument, line: number, source: string): number | undefined {
+  if (!Number.isInteger(line) || line < 0 || line >= doc.lineCount) return undefined;
+  const { text, range } = doc.lineAt(line);
+  const column = taskMarkerColumn(text);
+  if (column === undefined) return undefined;
+  const before = doc.getText(new vscode.Range(new vscode.Position(0, 0), range.end));
+  if (!source.startsWith(before) || !/^(?:\r?\n|$)/.test(source.slice(before.length, before.length + 2))) {
+    return undefined;
+  }
+  return doc.offsetAt(range.start) + column;
+}
+
+/**
+ * Where a linked file opens: in a column the preview is not in.
+ *
+ * Left to itself `vscode.open` takes the active column, and a click in the
+ * preview has just made that the preview's own. So the file opened on top of the
+ * page it was clicked on (#77). The column holding the source comes first,
+ * because that is where the reader's files already are.
+ */
+function columnForLink(source: vscode.Uri): vscode.ViewColumn {
+  const others = vscode.window.tabGroups.all.filter((group) => group.viewColumn !== currentPanel?.viewColumn);
+  const holdsSource = others.find((group) =>
+    group.tabs.some((tab) => tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === source.toString())
+  );
+  return (holdsSource ?? others[0])?.viewColumn ?? vscode.ViewColumn.Beside;
 }
 
 /**
@@ -493,16 +655,16 @@ function toggleTaskAt(doc: vscode.TextDocument, lineIndex: number, checked: bool
  * TLD that opens a stranger's website rather than the file next to the doc.
  */
 async function openLink(href: string, doc: vscode.TextDocument): Promise<void> {
-  // A fragment is handled inside the webview; strip any that rides along on a
-  // file link so it doesn't end up as part of the filename.
-  const [rawPath] = href.split('#');
+  // A fragment is not part of the filename. In a link to another document it is
+  // the heading to open that document at.
+  const [rawPath, fragment] = href.split('#');
 
   if (/^[a-z][a-z0-9+.-]*:/i.test(href)) {
     const uri = vscode.Uri.parse(href);
     // file: links are the user's own workspace — open them in the editor
     // rather than bouncing them out to the OS.
     if (uri.scheme === 'file') {
-      await vscode.commands.executeCommand('vscode.open', uri).then(undefined, () =>
+      await vscode.commands.executeCommand('vscode.open', uri, columnForLink(doc.uri)).then(undefined, () =>
         vscode.window.showWarningMessage(`graphite.md: cannot open ${href}`)
       );
     } else {
@@ -533,12 +695,48 @@ async function openLink(href: string, doc: vscode.TextDocument): Promise<void> {
       await vscode.commands.executeCommand('revealInExplorer', target);
       return;
     }
-    await vscode.commands.executeCommand('vscode.open', target);
+    linkedHeading = fragment ? { uri: target.toString(), fragment } : undefined;
+    await vscode.commands.executeCommand('vscode.open', target, columnForLink(doc.uri));
+    // Still waiting, with its document on the page: that is a link from the
+    // document to itself, and opening it gave the preview nothing to render.
+    if (linkedHeading && linkedHeading.uri === rendered?.uri) {
+      const message: HostToWebview = { type: 'goTo', fragment: linkedHeading.fragment };
+      currentPanel?.webview.postMessage(message);
+      linkedHeading = undefined;
+    }
   } catch {
     vscode.window.showWarningMessage(
       `graphite.md: no file at "${relative}" — links resolve relative to ${path.basename(doc.uri.fsPath)}.`
     );
   }
+}
+
+/**
+ * Renders, unless the page that would come out is the one already on screen.
+ *
+ * Every trigger goes through here. None of them can know on its own whether
+ * anything changed: focus moves without an edit, a file is saved untouched, a
+ * tab is shown again an hour later.
+ */
+function renderIfStale(context: vscode.ExtensionContext): void {
+  if (!currentDoc) return;
+  if (currentDoc.isClosed && !currentDoc.isUntitled) {
+    const name = oneLine(path.basename(currentDoc.fileName));
+    sourceDocument().then(
+      () => { renderIfStale(context); },
+      // The file is gone, or cannot be read just now. The page keeps what it
+      // has, which is more use to a reader than an error in its place.
+      (err: unknown) => { log.warn(`cannot read ${name}, so the preview keeps the text it had`, err); }
+    );
+    return;
+  }
+  const upToDate =
+    rendered !== undefined &&
+    rendered.uri === currentDoc.uri.toString() &&
+    rendered.source === currentDoc.getText() &&
+    rendered.remoteImages === getRemoteImages() &&
+    rendered.typographer === getTypographer();
+  if (!upToDate) renderIntoPanel(context);
 }
 
 function renderIntoPanel(context: vscode.ExtensionContext) {
@@ -576,11 +774,22 @@ function renderIntoPanel(context: vscode.ExtensionContext) {
   const startedAt = performance.now();
   const source = currentDoc.getText();
   const textDone = performance.now();
+  // Before the render rather than after it, so that a document which cannot be
+  // rendered counts as shown too: its error page is what this source produces,
+  // and rebuilding it on every change of focus would produce it again.
+  lastPage += 1;
+  rendered = {
+    page: lastPage,
+    uri: docKey,
+    source,
+    remoteImages: getRemoteImages(),
+    typographer: getTypographer(),
+  };
   let result;
   try {
     result = renderMarkdown(source, {
       resolveImage: imageSourceResolver(webview, currentDoc),
-      typographer: getTypographer(),
+      typographer: rendered.typographer,
     });
   } catch (err) {
     log.error('failed to render document', err);
@@ -594,6 +803,11 @@ function renderIntoPanel(context: vscode.ExtensionContext) {
   announcedDoc = docKey;
   const { html, headings, tables, diagrams } = result;
 
+  // Taken once. The reader arrives there now, and the next render of this
+  // document is an edit to it.
+  const fragment = linkedHeading?.uri === docKey ? linkedHeading.fragment : undefined;
+  if (fragment !== undefined) linkedHeading = undefined;
+
   currentPanel.title = path.basename(currentDoc.fileName);
   const doneHtml = span('host: buildWebviewHtml');
   const pageHtml = buildWebviewHtml({
@@ -606,9 +820,12 @@ function renderIntoPanel(context: vscode.ExtensionContext) {
     // explicit and leaves the page builder interpolating plain strings.
     toWebviewUri: (absPath) => webview.asWebviewUri(vscode.Uri.file(absPath)).toString(),
     cspSource: webview.cspSource,
-    remoteImages: getRemoteImages(),
+    remoteImages: rendered.remoteImages,
     contentWidth: getContentWidth(),
     animation: getAnimation(),
+    page: rendered.page,
+    document: docKey,
+    fragment,
     bodyHtml: html,
     headings,
     tables,
@@ -625,6 +842,8 @@ function renderIntoPanel(context: vscode.ExtensionContext) {
   // missing: it sends the reader to optimise the wrong function.
   const doneAssign = span('host: setWebviewHtml');
   webview.html = pageHtml;
+  const shown: HostToWebview = { type: 'shown' };
+  webview.postMessage(shown);
   doneAssign();
   const assignDone = performance.now();
 

@@ -148,6 +148,8 @@ async function main(): Promise<void> {
         remoteImages: false,
         contentWidth: 60,
         animation: true,
+        page: 1,
+        document: 'file:///doc.md',
         bodyHtml: rendered.html,
         headings: rendered.headings,
         tables: rendered.tables,
@@ -178,7 +180,8 @@ async function main(): Promise<void> {
     'vendor/mermaid.min.js',
     'preview.js',
     'preview.css',
-    'vendor/katex/katex.min.css',
+    'vendor/fonts.css',
+    'vendor/katex.css',
   ];
 
   console.log('\n── media the webview loads on every reload ' + '─'.repeat(22));
