@@ -93,6 +93,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pane, also inside a long address or a name in code. Only a table that is too
   wide still runs past it.
   ([#76](https://github.com/ROG-stdioh/graphite-md/issues/76))
+- **A document full of unfinished comments or tags no longer stalls the preview.**
+  With tens of thousands of them, rendering took a second or more and every
+  extension in the window waited. That was markdown-it, which is now 14.5.0.
 
 ## [0.3.0] - 2026-10-05
 
