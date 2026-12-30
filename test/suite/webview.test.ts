@@ -473,6 +473,19 @@ suite('the preview, driven through its own page', () => {
     assert.strictEqual(await evaluate<string>(textOf('#graphContent .toc-row .label')), SECTION);
   });
 
+  // A form in a document must not be one a reader can send. Every render sets
+  // the webview's options again, and the first one used to leave out the line
+  // that says so, with the default being to allow forms (#78).
+  test('keeps forms switched off once a page has been rendered', async () => {
+    await preview(await openFixture(DOCUMENT));
+
+    assert.strictEqual(
+      await evaluate<boolean>(`document.defaultView.frameElement.sandbox.contains('allow-forms')`),
+      false,
+      'the frame the page is in allows forms'
+    );
+  });
+
   test('ticks a checkbox, and the document behind it changes', async () => {
     const doc = await openFixture(DOCUMENT);
     await preview(doc);

@@ -252,25 +252,10 @@ export function activate(context: vscode.ExtensionContext) {
     if (currentPanel) {
       currentPanel.reveal(column);
     } else {
-      currentPanel = vscode.window.createWebviewPanel(
-        'graphiteMd',
-        'graphite.md Preview',
-        column,
-        {
-          enableScripts: true,
-          // Defaults to true whenever scripts are enabled, which is why this is
-          // written out rather than left off. With raw HTML rendering, a
-          // `<form>` in a document is markup an author can now write, and a
-          // form that can be filled and submitted is the preview doing
-          // something on the document's behalf that no preview should. VS Code
-          // sets this explicitly for the same reason. The page's CSP carries
-          // `form-action 'none'` as well; this is the mechanism that stops the
-          // form being interactive at all.
-          enableForms: false,
-          localResourceRoots: resourceRoots(context, editor.document),
-          retainContextWhenHidden: true,
-        }
-      );
+      currentPanel = vscode.window.createWebviewPanel('graphiteMd', 'graphite.md Preview', column, {
+        ...webviewOptions(context, editor.document),
+        retainContextWhenHidden: true,
+      });
 
       currentPanel.onDidDispose(() => {
         currentPanel = undefined;
@@ -483,6 +468,24 @@ function resourceRoots(
   for (const folder of vscode.workspace.workspaceFolders ?? []) roots.push(folder.uri);
   if (doc) roots.push(vscode.Uri.joinPath(doc.uri, '..'));
   return roots;
+}
+
+/**
+ * What the webview may do. One function for the two places that set it, because
+ * assigning `webview.options` replaces the lot: a second list that left out
+ * `enableForms` allowed forms again at the first render (#78).
+ */
+function webviewOptions(context: vscode.ExtensionContext, doc: vscode.TextDocument): vscode.WebviewOptions {
+  return {
+    enableScripts: true,
+    // Defaults to true whenever scripts are enabled, which is why it is written
+    // out. A `<form>` in a document is markup an author can write, and filling
+    // and sending one is not a preview's job. VS Code sets this for the same
+    // reason. The page's CSP has `form-action 'none'` as well; this is what
+    // stops the form being interactive at all.
+    enableForms: false,
+    localResourceRoots: resourceRoots(context, doc),
+  };
 }
 
 /**
@@ -749,10 +752,7 @@ function renderIntoPanel(context: vscode.ExtensionContext) {
   // The document's folder has to be in the roots *before* the HTML that
   // references it is assigned, or the webview refuses the images it is about to
   // be handed. Both happen below, in that order, on every render.
-  webview.options = {
-    enableScripts: true,
-    localResourceRoots: resourceRoots(context, currentDoc),
-  };
+  webview.options = webviewOptions(context, currentDoc);
 
   const docKey = currentDoc.uri.toString();
   const firstRenderForDoc = docKey !== announcedDoc;
