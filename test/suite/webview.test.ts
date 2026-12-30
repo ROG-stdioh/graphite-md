@@ -2,7 +2,7 @@ import * as assert from 'assert';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { countOf, evaluate, settle, textOf, waitFor } from './cdp';
+import { countOf, evaluate, evaluateInWindow, settle, textOf, waitFor } from './cdp';
 
 /**
  * The preview, driven for real.
@@ -105,9 +105,9 @@ const SECTIONS_DOCUMENT = [
  *
  * The shape a fold has to be noticed in: the heading a fold takes off the page is
  * the *last* one in the document, so it comes after every heading the reader can
- * still see. A hidden heading measures as a rect of zeros, and a top of 0 is
- * above every reading line — so without the sweep knowing the difference, this is
- * the fixture where the row it lights is for a heading that is not on the page.
+ * still see. At the end of the page the last heading is the one that is lit — so
+ * without the sweep knowing the difference, this is the fixture where the row it
+ * lights is for a heading that is not on the page.
  */
 const FOLD_LAST_DOCUMENT = [
   `# ${HEADING}`,
@@ -165,6 +165,22 @@ const DIAGRAM_DOCUMENT = [
   '```mermaid',
   'graph TD; Start[Start here]-->Finish[Finish there];',
   '```',
+  '',
+].join('\n');
+
+/** A table that fits, one that does not, and one that does not and is written in HTML. */
+const WIDE_DOCUMENT = [
+  `# ${HEADING}`,
+  '',
+  '| a | b |',
+  '|---|---|',
+  '| 1 | 2 |',
+  '',
+  '<table id="wide"><tr>' + '<td>a_cell_of_it</td>'.repeat(8) + '</tr></table>',
+  '',
+  `| ${Array.from({ length: 12 }, (_, i) => `Column${i}`).join(' | ')} |`,
+  `|${'---|'.repeat(12)}`,
+  `| ${Array.from({ length: 12 }, (_, i) => `value${i}`).join(' | ')} |`,
   '',
 ].join('\n');
 
@@ -403,6 +419,17 @@ async function closedFixture(content: string): Promise<vscode.Uri> {
   await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
   await waitForHost('the document to close', () => doc.isClosed);
   return uri;
+}
+
+/** Opens the box behind Ctrl+F and types into it, which starts the search. */
+async function findInPreview(text: string): Promise<void> {
+  await vscode.commands.executeCommand('editor.action.webvieweditor.showFind');
+  const typed = await evaluateInWindow<boolean>(`(() => {
+    const box = document.querySelector('.simple-find-part.visible :is(input, textarea)');
+    box?.focus();
+    return box !== null && document.execCommand('insertText', false, ${JSON.stringify(text)});
+  })()`);
+  assert.ok(typed, 'there is no find box to type into');
 }
 
 /** Long enough for a render nobody asked for to have happened: the debounce, and then some. */
@@ -647,14 +674,11 @@ suite('the preview, driven through its own page', () => {
     await waitFor('the highlight to reach the last section', `${ACTIVE_ROW} === 'Last'`);
   });
 
-  // The other half of the fold, and the half that is not geometry: a heading with
-  // no box must not win the sweep. Everything under a folded section is
-  // `display: none`, an element with no box measures as a rect of zeros, and a
-  // top of 0 is above every reading line — so a hidden heading passes the line
-  // wherever the reader is, and the last of them wins whenever it comes after the
-  // last visible heading that passed. The fixture puts the fold on the last
-  // section, which is that arrangement exactly: the row it would light is for a
-  // heading nobody can see.
+  // The other half of the fold, and the half that is not geometry: a heading that
+  // is not shown must not win the sweep. It is still on the page, for Ctrl+F to
+  // find, and has a place there when asked for one. The fixture puts the fold on
+  // the last section, and the end of the page is where the last heading wins: the
+  // row it would light is for a heading nobody can see.
   test('does not light a heading that a fold has hidden', async () => {
     await preview(await openFixture(FOLD_LAST_DOCUMENT));
 
@@ -680,6 +704,59 @@ suite('the preview, driven through its own page', () => {
       'First',
       `the fold moved the highlight onto a heading it had hidden: ${JSON.stringify(after)}`
     );
+
+    const scrolls = await evaluate<boolean>(`(() => {
+      const pane = document.getElementById('contentPane');
+      pane.scrollTop = pane.scrollHeight;
+      return pane.scrollTop > 0;
+    })()`);
+    assert.ok(scrolls, 'the page fits its pane with the section folded, so it has no end to scroll to');
+    await pause();
+    assert.strictEqual(await evaluate(ACTIVE_ROW), 'Last', 'the end of the page lit a heading the fold had hidden');
+  });
+
+  // A folded section stays on the page so that Ctrl+F can look into it, and what
+  // is on the page can take up room, or keep margins apart that used to meet.
+  test('takes up no room with what is folded', async () => {
+    await preview(await openFixture(FOLD_FIRST_DOCUMENT));
+    await evaluate(foldSection('body-first'));
+    const places = `[...document.querySelectorAll('.section-head')]
+      .filter((head) => head.checkVisibility())
+      .map((head) => head.getBoundingClientRect().top)`;
+    const folded = await evaluate<number[]>(places);
+    const gone = await evaluate<number[]>(`(() => {
+      document.getElementById('body-first').style.display = 'none';
+      return ${places};
+    })()`);
+    assert.strictEqual(folded.length, 2, `the fold did not hide the heading inside it: ${JSON.stringify(folded)}`);
+    assert.deepStrictEqual(folded, gone, 'a folded section keeps what follows it further down than it should be');
+  });
+
+  // The box is VS Code's own, and only has to be asked for. Looking into a folded
+  // section, and opening it for what is found there, is the page's half (#42).
+  test('finds a word in a folded section, and opens every section around it', async () => {
+    await preview(await openFixture(FOLD_LAST_DOCUMENT));
+    await evaluate(foldSection('body-nested'));
+    await evaluate(foldSection('body-last'));
+    const folded = countOf('.section-body.collapsed');
+    assert.strictEqual(await evaluate<number>(folded), 2, 'the sections did not fold');
+
+    await findInPreview('under the nested one');
+
+    await waitFor('both sections to open', `${folded} === 0`);
+    assert.strictEqual(await evaluate<number>(countOf('.chev.collapsed')), 0, 'an arrow still says its section is folded');
+    const found = await evaluate<{ top: number; pane: number }>(`(() => {
+      const pane = document.getElementById('contentPane').getBoundingClientRect();
+      return { top: document.querySelector('#body-nested p').getBoundingClientRect().top - pane.top, pane: pane.height };
+    })()`);
+    assert.ok(found.top >= 0 && found.top < found.pane, `the match is not on screen: ${JSON.stringify(found)}`);
+
+    // The next page is told what this one was left like, and that has to include it.
+    await evaluate(MARK_PAGE);
+    await vscode.commands.executeCommand('graphiteMd.refresh');
+    await waitFor('the page to be rebuilt', `!(${PAGE_IS_MARKED}) && document.getElementById('body-nested') !== null`);
+    await settle();
+    assert.strictEqual(await evaluate<number>(folded), 0, 'the sections folded again on the next page');
   });
 
   // And the fold that takes away the heading the reader is actually on. Nothing
@@ -1027,6 +1104,95 @@ suite('the preview, driven through its own page', () => {
     assert.ok(narrow && narrow.outline === 150 && narrow.column > 150, `the outline left no room for the text: ${all}`);
   });
 
+  // A table is as wide as what is in it needs, and beside its document the
+  // preview has no room for that. It ran past the edge, and the whole page went
+  // sideways with it. Sized through the shell, which is what the page takes its
+  // widths from.
+  test('scrolls a wide table in its own box, and leaves one that fits as it was', async () => {
+    await preview(await openFixture(WIDE_DOCUMENT));
+    const at = (width: number): string => `(() => {
+      document.querySelector('.shell').style.width = '${width}px';
+      const pane = document.getElementById('contentPane');
+      return {
+        sideways: pane.scrollWidth - pane.clientWidth,
+        column: document.getElementById('contentInner').getBoundingClientRect().width,
+        tables: [...document.querySelectorAll('#contentInner table')].map((table) => ({
+          width: table.getBoundingClientRect().width,
+          outOfSight: table.parentElement.scrollWidth - table.parentElement.clientWidth,
+        })),
+      };
+    })()`;
+    interface Page { sideways: number; column: number; tables: { width: number; outOfSight: number }[] }
+
+    const beside = await evaluate<Page>(at(550));
+    const all = JSON.stringify(beside);
+    assert.strictEqual(beside.sideways, 0, `the page still goes sideways: ${all}`);
+    const [small, wide, html] = beside.tables;
+    assert.ok(small?.width === beside.column && small.outOfSight === 0, `a table that fits no longer fills the column: ${all}`);
+    assert.ok(wide && wide.outOfSight > 0 && html && html.outOfSight > 0, `a wide table does not scroll: ${all}`);
+    await waitFor('both wide tables to fade out where there is more', `${countOf('.table-box.more')} === 2`);
+
+    // With room beside the column, a table takes it before it scrolls.
+    const roomy = await evaluate<Page>(at(1600));
+    const spread = roomy.tables[1];
+    assert.ok(
+      spread && spread.width > roomy.column && spread.outOfSight === 0,
+      `a table scrolls beside room it could have had: ${JSON.stringify(roomy)}`
+    );
+  });
+
+  // The same bar as the panes have, lying down: over a wide table, over a line of
+  // code, and at the foot of the page for HTML its author made too wide for it.
+  test('gives whatever is too wide a bar the reader can drag', async () => {
+    await preview(await openFixture(`${WIDE_DOCUMENT}\n\n\`\`\`\n${'a long line of code '.repeat(40)}\n\`\`\`\n\n<div style="width: 3000px">wide</div>`));
+    for (const [what, wrap, body] of [
+      ['a table', '.table-wrap:has(#wide)', '.table-box'],
+      ['code', '.side-wrap:has(> pre)', 'pre'],
+      ['the page', '.content-pane-wrap', '#contentPane'],
+    ] as const) {
+      const bar = await evaluate<{ hidden: string; travel: number; half: number; end: number; range: number }>(`(() => {
+        const view = document.defaultView;
+        const wrap = document.querySelector(${JSON.stringify(wrap)});
+        const body = wrap.querySelector(${JSON.stringify(body)});
+        const thumb = wrap.querySelector(':scope > .sideways > .scroll-thumb');
+        const hidden = view.getComputedStyle(thumb).opacity;
+        wrap.dispatchEvent(new view.PointerEvent('pointerenter'));
+        const travel = thumb.parentElement.clientWidth - thumb.getBoundingClientRect().width;
+        const mouse = (type, clientX) => new view.MouseEvent(type, { clientX, bubbles: true, cancelable: true });
+        thumb.dispatchEvent(mouse('mousedown', 100));
+        view.dispatchEvent(mouse('mousemove', 100 + travel / 2));
+        const half = body.scrollLeft;
+        view.dispatchEvent(mouse('mousemove', 101 + travel));
+        const end = body.scrollLeft;
+        view.dispatchEvent(mouse('mouseup', 0));
+        view.dispatchEvent(mouse('mousemove', 0));
+        return { hidden, travel, half, end, range: body.scrollWidth - body.clientWidth };
+      })()`);
+      const all = `${what}: ${JSON.stringify(bar)}`;
+      assert.strictEqual(bar.hidden, '0', `the bar shows before the reader is there: ${all}`);
+      assert.ok(bar.travel > 0 && bar.range > 0, `there is nothing to drag: ${all}`);
+      // A mouse moves in whole pixels, and each of them is this much further along.
+      const pixel = bar.range / bar.travel;
+      assert.ok(Math.abs(bar.half - bar.range / 2) <= pixel + 1, `the thumb does not stay under the pointer: ${all}`);
+      assert.ok(Math.abs(bar.end - bar.range) <= 1, `the bar does not reach the end: ${all}`);
+    }
+    await waitFor('the fade to go at the end of the table', `${countOf('.table-box.more #wide')} === 0`);
+  });
+
+  // What fits its pane has no bar. The one it was given back when it grew stayed
+  // invisible, because what had hidden it was never undone (#78).
+  test('shows the scrollbar again when a page outgrows its pane', async () => {
+    await preview(await openFixture(DOCUMENT));
+    const hidden = `document.querySelector('.content-pane-wrap > .scroll-track > .scroll-thumb').style.opacity === '0'`;
+    await waitFor('the page that fits to have no bar', hidden);
+    await evaluate(`(() => {
+      const more = document.createElement('div');
+      more.style.height = '5000px';
+      document.getElementById('contentInner').append(more);
+    })()`);
+    await waitFor('the bar to come back', `!(${hidden})`);
+  });
+
   // The way out that keeps a page from being stuck hidden for good: a panel that
   // really is 300x150 never sends a resize, so the page stops waiting when it has
   // finished loading. The frame is closed here and never resized, so the load
@@ -1230,5 +1396,24 @@ suite('the preview, driven through its own page', () => {
       30_000
     );
     assert.ok(labels.includes('Start here'), 'the diagram was drawn without its node labels');
+  });
+
+  // mermaid measures its labels as it draws. In a section that was not displayed
+  // they had no size, so folding one and then editing the document left a dot
+  // where its diagram had been.
+  test('draws a diagram in a folded section the way it draws it in an open one', async () => {
+    await preview(await openFixture(DIAGRAM_DOCUMENT.replace('```mermaid', `## ${SECTION}\n\n\`\`\`mermaid`)));
+    const size = `(document.querySelector('#contentInner .mermaid svg')?.getAttribute('viewBox') ?? null)`;
+    const open = await waitFor<string>('mermaid to draw the diagram', size, 30_000);
+
+    await evaluate(foldSection('body-a-section'));
+    await evaluate(MARK_PAGE);
+    await vscode.commands.executeCommand('graphiteMd.refresh');
+    const folded = await waitFor<string>(
+      'mermaid to draw it in the folded section',
+      `!(${PAGE_IS_MARKED}) && document.querySelector('#body-a-section.collapsed') !== null && ${size}`,
+      30_000
+    );
+    assert.strictEqual(folded, open, 'the diagram came out another size in a folded section');
   });
 });

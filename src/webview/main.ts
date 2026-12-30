@@ -634,9 +634,15 @@ document.addEventListener('click', (e) => {
  * are guarded rather than asserted, which is what the callers did between them
  * before — nothing in this file navigates by chevron, so a heading without one
  * should cost its arrow's animation and not the navigation.
+ *
+ * `until-found` rather than `display: none`, because Ctrl+F looks inside the
+ * one and not the other. See the listener below. It also lets mermaid measure
+ * what it draws in there, which came out empty while nothing had a size.
  */
 function applyCollapsed(body: Element, collapsed: boolean): void {
   body.classList.toggle('collapsed', collapsed);
+  if (collapsed) body.setAttribute('hidden', 'until-found');
+  else body.removeAttribute('hidden');
   const head = document.querySelector<HTMLElement>(`[data-target="${body.id}"].section-head`);
   const chev = head?.querySelector<HTMLElement>('.chev');
   if (chev) chev.classList.toggle('collapsed', collapsed);
@@ -656,6 +662,13 @@ function setCollapsed(body: Element, collapsed: boolean): void {
   else collapsedBodies.delete(body.id);
   persistState();
 }
+
+// Ctrl+F has found something in a folded section and is about to go there. It
+// asks each section around the match in turn, the outermost first.
+document.addEventListener('beforematch', (e) => {
+  const body = closestOf(e.target, '.section-body');
+  if (body?.classList.contains('collapsed')) setCollapsed(body, false);
+});
 
 /**
  * Puts back what the reader had folded away.
@@ -794,82 +807,151 @@ function navigateTo(id: string): void {
 }
 
 // ================= custom overlay scrollbars =================
-/** Returns its `sync`, so whoever hides a wrap can put the bar right again. */
-function attachScrollbar(wrap: HTMLElement): () => void {
-  const body = must(wrap.querySelector<HTMLElement>('.scroll-body'), 'a .scroll-body inside a scroll wrap');
-  const thumb = must(wrap.querySelector<HTMLElement>('.scroll-thumb'), 'a .scroll-thumb inside a scroll wrap');
-  const track = must(wrap.querySelector<HTMLElement>('.scroll-track'), 'a .scroll-track inside a scroll wrap');
+/** What a bar reads and writes, for each way it can run. */
+const DOWN = { view: 'clientHeight', all: 'scrollHeight', at: 'scrollTop', length: 'height', start: 'top', pointer: 'clientY' } as const;
+const SIDEWAYS = { view: 'clientWidth', all: 'scrollWidth', at: 'scrollLeft', length: 'width', start: 'left', pointer: 'clientX' } as const;
+
+interface ScrollbarParts {
+  /** What the reader points at to see the bar. */
+  wrap: HTMLElement;
+  /** What scrolls. */
+  body: HTMLElement;
+  track: HTMLElement;
+  thumb: HTMLElement;
+}
+
+/** Returns its `sync`, for whoever changes what the bar measures without scrolling it. */
+function attachScrollbar({ wrap, body, track, thumb }: ScrollbarParts, way: typeof DOWN | typeof SIDEWAYS): () => void {
   let hideTimer: number | undefined;
+  /** How far the thumb can go: the track, less its own length. */
+  let travel = 0;
 
   function sync(): void {
-    const trackH = track.clientHeight;
+    const lane = track[way.view];
+    const view = body[way.view];
     // A hidden wrap measures as zero everywhere, and `0/0` is NaN — which does
-    // not throw. The thumb would be handed the literal "NaNpx" for its height
+    // not throw. The thumb would be handed the literal "NaNpx" for its length
     // and its position, the style system would accept both and apply neither,
     // and the bar would come back from the fold invisible with nothing logged
     // anywhere to say why. The window resize listener fires whether or not a
     // pane is showing, which is how a hidden wrap gets synced at all; there is
     // simply nothing to sync, so it is said here rather than at each caller.
-    if (trackH === 0 || body.clientHeight === 0) return;
-    const ratio = body.clientHeight / body.scrollHeight;
-    if (ratio >= 1) {
-      thumb.style.opacity = '0';
-      thumb.style.pointerEvents = 'none';
-      return;
-    }
-    thumb.style.pointerEvents = 'auto';
-    const thumbH = Math.max(ratio * trackH, 24);
-    const maxThumbTop = trackH - thumbH;
-    const scrollRatio = body.scrollTop / (body.scrollHeight - body.clientHeight);
-    thumb.style.height = `${thumbH}px`;
-    thumb.style.top = `${scrollRatio * maxThumbTop}px`;
-  }
-
-  function showThenFade(): void {
-    wrap.classList.add('scrolling');
-    clearTimeout(hideTimer);
-    hideTimer = setTimeout(() => {
-    wrap.classList.remove('scrolling');
-  }, 700);
+    if (lane === 0 || view === 0) return;
+    // A pixel of slack, because both numbers are rounded and what fits exactly
+    // can come out one apart.
+    const beyond = body[way.all] - view;
+    const scrolls = beyond > 1;
+    // Put back as well as taken away: what fits now can grow, and its bar used
+    // to stay invisible for good once it had been (#78).
+    thumb.style.opacity = scrolls ? '' : '0';
+    thumb.style.pointerEvents = scrolls ? 'auto' : 'none';
+    if (!scrolls) return;
+    const length = Math.max((view / body[way.all]) * lane, 24);
+    travel = lane - length;
+    thumb.style[way.length] = `${length}px`;
+    thumb.style[way.start] = `${(body[way.at] / beyond) * travel}px`;
   }
 
   body.addEventListener('scroll', () => {
     sync();
-    showThenFade();
+    wrap.classList.add('scrolling');
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      wrap.classList.remove('scrolling');
+    }, 700);
   }, { passive: true });
-  window.addEventListener('resize', sync);
 
-  let dragging = false, dragStartY = 0, dragStartScroll = 0;
   thumb.addEventListener('mousedown', (e) => {
-    dragging = true;
+    const from = e[way.pointer];
+    const was = body[way.at];
+    // The body crosses all there is to scroll while the thumb crosses its own
+    // way, so this is what keeps the thumb under the pointer.
+    const perPixel = (body[way.all] - body[way.view]) / travel;
+    const drag = (move: MouseEvent): void => {
+      body[way.at] = was + (move[way.pointer] - from) * perPixel;
+    };
     thumb.classList.add('dragging');
-    dragStartY = e.clientY;
-    dragStartScroll = body.scrollTop;
+    window.addEventListener('mousemove', drag);
+    window.addEventListener('mouseup', () => {
+      window.removeEventListener('mousemove', drag);
+      thumb.classList.remove('dragging');
+    }, { once: true });
     e.preventDefault();
   });
-  window.addEventListener('mousemove', (e) => {
-    if (!dragging) return;
-    const trackH = track.clientHeight;
-    const scrollRange = body.scrollHeight - body.clientHeight;
-    const deltaY = e.clientY - dragStartY;
-    body.scrollTop = dragStartScroll + (deltaY / trackH) * scrollRange;
-  });
-  window.addEventListener('mouseup', () => {
-    if (dragging) {
-      dragging = false;
-      thumb.classList.remove('dragging');
-    }
-  });
-  sync();
   return sync;
 }
-// Collected rather than fired and forgotten. Folding the outline away is the
-// one thing that changes a wrap's geometry without the reader resizing
-// anything, so the control that brings it back has to be able to run these
-// again by hand.
-const syncScrollbars = Array.from(document.querySelectorAll<HTMLElement>('.scroll-wrap')).map((wrap) =>
-  attachScrollbar(wrap)
-);
+
+const paneScrollbars = Array.from(document.querySelectorAll<HTMLElement>('.scroll-wrap')).flatMap((wrap) => {
+  const part = (name: string): HTMLElement => must(wrap.querySelector<HTMLElement>(`.${name}`), `a .${name} inside a scroll wrap`);
+  const body = part('scroll-body');
+  const syncs = [attachScrollbar({ wrap, body, track: part('scroll-track'), thumb: part('scroll-thumb') }, DOWN)];
+  // The reading pane has one of these too, for HTML its author made wider than
+  // the page. Everything else that is too wide scrolls by itself, below.
+  const track = wrap.querySelector<HTMLElement>(':scope > .sideways');
+  const thumb = track?.querySelector<HTMLElement>('.scroll-thumb');
+  if (track && thumb) syncs.push(attachScrollbar({ wrap, body, track, thumb }, SIDEWAYS));
+  return syncs;
+});
+/**
+ * Puts the panes' bars right after something other than scrolling: the window is
+ * resized, the outline folds or comes back, what is in the page grows.
+ */
+function syncScrollbars(): void {
+  paneScrollbars.forEach((sync) => {
+    sync();
+  });
+}
+syncScrollbars();
+window.addEventListener('resize', syncScrollbars);
+
+// ================= what scrolls sideways in the text =================
+// Each is put in a wrap that its bar can lie over, since what lies in it would
+// scroll away with it. A table cannot scroll at all and gets a box that can. All
+// of it is done here rather than by the renderer because this finds what was
+// written in raw HTML as well.
+for (const el of document.querySelectorAll<HTMLElement>(
+  '#contentInner :is(table:not(table table), pre, .katex-display, .mermaid)'
+)) {
+  const wrap = document.createElement('div');
+  const track = document.createElement('div');
+  const thumb = document.createElement('div');
+  wrap.className = 'side-wrap';
+  track.className = 'scroll-track sideways';
+  thumb.className = 'scroll-thumb';
+  track.append(thumb);
+  el.replaceWith(wrap);
+  let body = el;
+  if (el.matches('table')) {
+    body = document.createElement('div');
+    body.className = 'table-box';
+    body.append(el);
+    wrap.classList.add('table-wrap');
+    fadeWhereThereIsMore(body, el);
+  }
+  wrap.append(body, track);
+  // Measured when the reader points at it, which is when it is first seen, and
+  // not here: a document can have hundreds of these, and asking one for its size
+  // lays out the page.
+  wrap.addEventListener('pointerenter', attachScrollbar({ wrap, body, track, thumb }, SIDEWAYS));
+}
+
+/**
+ * Tells the stylesheet how much of a table there still is to the right.
+ *
+ * A cut that falls between two columns looks like the end of the table, and the
+ * bar only shows itself to a reader who points at it.
+ */
+function fadeWhereThereIsMore(box: HTMLElement, table: HTMLElement): void {
+  const measure = (): void => {
+    const more = box.scrollWidth - box.clientWidth - box.scrollLeft;
+    box.classList.toggle('more', more > 1);
+    box.style.setProperty('--more', `${more}px`);
+  };
+  box.addEventListener('scroll', measure, { passive: true });
+  const sizes = new ResizeObserver(measure);
+  sizes.observe(box);
+  sizes.observe(table);
+}
 
 // ================= folding the outline pane away =================
 // The pane is a fixed 300px flex item, and a reader who is here to read rather
@@ -978,14 +1060,13 @@ function setOutlineCollapsed(collapsed: boolean): void {
       tablesGraph.drawGraph();
       diagramsGraph.drawGraph();
     }
-    const sync = (): void => { syncScrollbars.forEach((fn) => { fn(); }); };
     // An animated fold is not over when that frame runs. The reading column is
     // still re-wrapping under a wrap that is on its way to zero, so syncing
     // there measures a layout the page is about to leave — the content bar comes
     // back the wrong size and stays wrong until the reader happens to scroll.
     // The end of the width transition is the first moment the geometry is real.
-    if (foldIsAnimated()) whenWidthSettles(sync);
-    else sync();
+    if (foldIsAnimated()) whenWidthSettles(syncScrollbars);
+    else syncScrollbars();
   });
 }
 
@@ -1030,24 +1111,22 @@ function onScroll(): void {
   // that a reader who has not scrolled yet sees the opening section rather than
   // no section at all.
   //
-  // A heading with no box is skipped, and that is the one part of this that is
-  // not geometry. Everything under `.section-body.collapsed` is `display: none`,
-  // and an element with no box measures as a rect of zeros — a top of 0 is above
-  // every line, so without this every heading in every folded section passes no
-  // matter where the pane is, and the last of them wins whenever it comes after
-  // the last visible heading that passed. The height of the rect already in hand
-  // is what says whether there is a box; `offsetParent` would be a second read
-  // for the same answer.
+  // A heading that is not shown is skipped, and that is the one part of this
+  // that is not geometry. A folded section keeps its contents where Ctrl+F can
+  // find them, and asked for its place, a heading in there answers with one: the
+  // browser lays the section out just to say. So every heading in it would sit
+  // right under the fold, and the last of them would win whenever the fold is
+  // the last thing to have passed the line. `checkVisibility` is the question
+  // meant, and is asked first because it costs no layout.
   //
   // `lastVisible` falls out of the same pass, for the rule below.
   const first = headings[0];
   let currentId: string | null = first?.dataset.target ?? null;
   let lastVisible: HTMLElement | null = null;
   for (const h of headings) {
-    const r = h.getBoundingClientRect();
-    if (r.height === 0) continue;
+    if (!h.checkVisibility()) continue;
     lastVisible = h;
-    if (r.top - paneTop < ACTIVE_HEADING_LINE) currentId = h.dataset.target ?? null;
+    if (h.getBoundingClientRect().top - paneTop < ACTIVE_HEADING_LINE) currentId = h.dataset.target ?? null;
   }
 
   // The rule above cannot reach the end of a document by itself. Scrolling
@@ -1285,6 +1364,8 @@ if (window.ResizeObserver) {
   callouts.forEach((el) => {
     ro.observe(el);
   });
+  // A section unfolds, a diagram is drawn, and the window was never resized.
+  new ResizeObserver(syncScrollbars).observe(byId('contentInner'));
 } else {
   window.addEventListener('resize', () => {
     callouts.forEach((el) => {
@@ -1412,8 +1493,8 @@ function onPictureArrived({ target }: Event): void {
     measuring = false;
     for (const [name, img] of pictures) {
       const { width, height } = img.getBoundingClientRect();
-      // Nothing in a folded section has a size, and that says nothing about how
-      // big the picture is.
+      // A picture that is not displayed has no size, and that says nothing about
+      // how big it is.
       if (img.complete && height > 0) pictureSizes.set(name, [width, height]);
     }
     place();
@@ -1452,8 +1533,8 @@ function releaseDiagramSpace(): void {
   document.body.classList.remove('drawing');
   for (const box of diagramBoxes) box.style.height = '';
   for (const box of diagramBoxes) {
-    // Nothing in a folded section has a height, and that says nothing about how
-    // tall the diagram is.
+    // A diagram that is not displayed has no height, and that says nothing about
+    // how tall it is.
     if (box.offsetHeight > 0) diagramHeights.set(box.id, box.offsetHeight);
   }
 }

@@ -100,6 +100,8 @@ interface StubEl {
   insertBefore<T extends StubEl>(c: T): T;
   setAttribute(key: string, value: unknown): void;
   getAttribute(key: string): string | null | undefined;
+  removeAttribute(key: string): void;
+  checkVisibility(): boolean;
   querySelector(sel: string): StubEl | null;
   querySelectorAll(sel: string): StubEl[];
   classList: StubClassList;
@@ -186,6 +188,8 @@ function makeEl(tag: string): StubEl {
     insertBefore<T extends StubEl>(c: T): T { c.parentEl = this; this.children.unshift(c); return c; },
     setAttribute(k: string, v: unknown) { this.attrs[k] = String(v); },
     getAttribute(k: string): string | undefined { return this.attrs[k]; },
+    removeAttribute(k: string) { Reflect.deleteProperty(this.attrs, k); },
+    checkVisibility(): boolean { return this.offsetParent !== null; },
     querySelector(sel: string): StubEl | null {
       return this.children.find((c) => c.className && c.className.split(' ').includes(sel.slice(1))) ?? null;
     },
@@ -488,7 +492,9 @@ function run(
       const found = opts.found?.[sel];
       if (found) return found;
       if (sel.includes('.section-head') && spyTarget) {
-        return [{ id: '', dataset: { target: spyTarget }, getBoundingClientRect: () => ({ top: 0 }), addEventListener() {} }];
+        return [{
+          id: '', dataset: { target: spyTarget }, checkVisibility: () => true, getBoundingClientRect: () => ({ top: 0 }), addEventListener() {},
+        }];
       }
       return [];
     },
@@ -1414,6 +1420,19 @@ check(
   '...and drops it from the record',
   Array.isArray(storedFor(hc).collapsed) && !(storedFor(hc).collapsed as unknown[]).includes('body-click')
 );
+
+// ---- Ctrl+F opens the folded section it finds something in ----
+// The browser looks inside a section that is hidden this way, and not inside one
+// that is not displayed. Before it goes to a match in there it says so, and
+// leaves the arrow and the record to the page.
+fireClickOn(hc, clickHead);
+check('a folded section is left where Ctrl+F can look', clickBody.getAttribute('hidden') === 'until-found');
+clickBody.closest = (sel: string) => (sel === '.section-body' ? clickBody : null);
+(hc.handlers.beforematch ?? []).forEach((h) => { h({ target: clickBody }); });
+check('a match in there opens the section',
+  !clickBody.classList.contains('collapsed') && clickBody.getAttribute('hidden') === undefined);
+check('...turns the arrow', !chev.classList.contains('collapsed'));
+check('...and drops it from the record', (storedFor(hc).collapsed as unknown[]).length === 0);
 
 // ---- an outline that cannot lay itself out says so ----
 // drawGraph keeps the rows that have a layout box. Rows that are not in the

@@ -121,6 +121,10 @@ class Connection {
     return this.dead;
   }
 
+  close(): void {
+    this.socket.close();
+  }
+
   send(method: string, params: Record<string, unknown>): Promise<unknown> {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
@@ -207,10 +211,9 @@ function inPage(expression: string): string {
   })())`;
 }
 
-async function evaluateOnce<T>(expression: string): Promise<T> {
-  const connection = await connect();
+async function evaluateOver<T>(connection: Connection, expression: string): Promise<T> {
   const evaluation = (await connection.send('Runtime.evaluate', {
-    expression: inPage(expression),
+    expression,
     // The value, not a remote object handle: every expression these tests send
     // is written to answer in JSON — a string, a number, a boolean, null.
     returnByValue: true,
@@ -222,6 +225,26 @@ async function evaluateOnce<T>(expression: string): Promise<T> {
     throw new Error(`the page threw: ${exception?.description ?? text ?? 'no detail'}`);
   }
   return evaluation.result?.value as T;
+}
+
+async function evaluateOnce<T>(expression: string): Promise<T> {
+  return await evaluateOver<T>(await connect(), inPage(expression));
+}
+
+/**
+ * Run an expression in VS Code's own window, and answer with its value.
+ *
+ * For the find box, which belongs to the editor and not to the page it looks in.
+ */
+export async function evaluateInWindow<T>(expression: string): Promise<T> {
+  const window = (await targets()).find((target) => target.type === 'page' && target.url?.includes('workbench') === true);
+  assert.ok(window?.webSocketDebuggerUrl !== undefined, 'no debugger target for the VS Code window');
+  const connection = await Connection.connect(window.webSocketDebuggerUrl);
+  try {
+    return await evaluateOver<T>(connection, expression);
+  } finally {
+    connection.close();
+  }
 }
 
 /**

@@ -15,6 +15,9 @@ dark, distraction-free theme.
 **Collapsible sections.** Every heading in your document collapses and
 expands independently. Long specs and READMEs stop being one giant scroll.
 
+**Find.** `Ctrl+F` (`Cmd+F` on a Mac) searches the page, with the same box VS
+Code's own preview has. A match inside a folded section opens the section.
+
 **A git-graph outline.** The right-hand "On this page" pane shows your
 document's structure as a connected graph — not a flat list — split into
 three views:
