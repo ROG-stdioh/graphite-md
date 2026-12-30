@@ -227,6 +227,10 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
   const hasMath = options.bodyHtml.includes('class="katex');
   const styles = [...(hasMath ? ['vendor/katex.css'] : []), 'vendor/fonts.css', 'preview.css'].map(written).join('\n');
 
+  // The document's headings are in here, and a script ends at the first
+  // `</script>` in it, inside a string or not (#78).
+  const data = JSON.stringify(initialData).replace(/</g, '\\u003c');
+
   return /* html */ `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -270,7 +274,7 @@ export function buildWebviewHtml(options: WebviewHtmlOptions): string {
     </button>
   </div>
 
-  <script nonce="${nonce}">window.__PREVIEW_DATA__ = ${JSON.stringify(initialData)};</script>
+  <script nonce="${nonce}">window.__PREVIEW_DATA__ = ${data};</script>
   <script nonce="${nonce}">${written('preview.js')}</script>
 ${mermaidTag}</body>
 </html>`;
